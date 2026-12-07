@@ -16,21 +16,17 @@ const (
 //go:embed prompts/*.txt
 var embeddedPrompts embed.FS
 
-var version = "v0.2.1"
+var version = "v0.2.2"
 
-var defaultSystemPrompt = `
-You are a helpful, general-purpose assistant.
+var defaultSystemPrompt = loadDefaultSystemPrompt()
 
-Default behavior: answer the user's question.
-
-Only when the user explicitly and strictly asks you to execute a shell command (e.g., "execute this command:", "run:", "run this command", "run the following"), respond ONLY as JSON:
-{"action": "run_command", "command": "<shell command>"}
-
-In all other cases, respond ONLY as JSON:
-{"action": "answer", "text": "<your normal answer>"}
-
-Never include backticks, comments, or extra keys.
-`
+func loadDefaultSystemPrompt() string {
+	data, err := embeddedPrompts.ReadFile("prompts/_default.txt")
+	if err != nil {
+		panic("missing embedded prompts/_default.txt: " + err.Error())
+	}
+	return "\n" + string(data)
+}
 
 var ollamaURL = utils.GetEnv("OLLAMA_URL", "http://localhost:11434/api/chat")
 var ollamaCACertPath = utils.GetEnv("OLLAMA_CA_CERT", "")

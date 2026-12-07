@@ -24,7 +24,7 @@ A user submits an objective. The backend worker repeatedly asks the model for on
 - `master_attach.go`: master-side `/attach`, `/attached` and `/detach`; files are read on the master and sent as text in the API's `fileContents` field under recon's inline limits (64 KiB for a single file, 1 KiB per directory file, 64 KiB per goal).
 - `master_orchestrator.go` and `prompts/_master.txt`: the master's LLM orchestrator (strict actions `list_nodes`, `dispatch_run`, `check_run`, `respond_run`, `request_clarification`, `answer`), its run registry, master critic, user dispatch approval, and cleanup.
 - `prompts/_agent.txt`: strict agent action protocol embedded at build time.
-- `prompts/*.txt` (no `_` prefix): selectable base prompts embedded at build time. The `_` prefix marks internal protocol prompts (`_agent.txt`, `_master.txt`); they are loaded by name and explicitly excluded from the base-prompt menu in `help.go`.
+- `prompts/*.txt` (no `_` prefix): selectable base prompts embedded at build time. The `_` prefix marks internal protocol prompts (`_agent.txt`, `_master.txt`, `_default.txt`); they are loaded by name and explicitly excluded from the base-prompt menu in `help.go`.
 - `skills/`: maintainer's staging area for skills, e.g. the `ping-report` example in `skills/ping/SKILL.md` and the receive-only SDR skills `adsb-aircraft-report`, `satellite-tle-report` and `drone-remote-id-report` (pair them with the `sdr_airspace_space.txt` base prompt). Not read by recon; copy a skill to `~/.recon/skills/<name>/` to install it.
 
 ## Runtime Configuration

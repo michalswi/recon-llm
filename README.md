@@ -168,7 +168,7 @@ No rebuild is needed. Edit the file to change the checklist; changes apply to ne
 | Built-in defaults, with external/custom overrides | External files; no rebuild needed |
 | One base prompt per run | Multiple skills per run |
 
-**Internal vs. base prompts:** files in [prompts/](prompts) starting with `_` are internal protocol prompts embedded in the binary: `_agent.txt` (the strict JSON action protocol, always added to the base prompt of every agent run) and `_master.txt` (the master orchestrator protocol). They are not offered as base prompts and `SYSTEM_PROMPT` does not replace them. The other `prompts/*.txt` files are selectable role prompts (via `/editsysprompt`, or `SYSTEM_PROMPT` for an external file).
+**Internal vs. base prompts:** files in [prompts/](prompts) starting with `_` are internal protocol prompts embedded in the binary: `_agent.txt` (the strict JSON action protocol, always added to the base prompt of every agent run), `_master.txt` (the master orchestrator protocol), and `_default.txt` (the built-in default base prompt, used when `SYSTEM_PROMPT` is unset). They are not offered as base prompts. `SYSTEM_PROMPT` replaces only `_default.txt`, never the protocol prompts. The other `prompts/*.txt` files are selectable role prompts (via `/editsysprompt`, or `SYSTEM_PROMPT` for an external file).
 
 **File rules:** the header accepts only `name` and `description`. Names use lowercase letters, digits, and single separating hyphens (up to 64 characters). Descriptions can be up to 512 bytes; instructions must not be empty.
 
