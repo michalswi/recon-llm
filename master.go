@@ -504,7 +504,7 @@ func printMasterHelp() {
 	fmt.Println(accent("Master commands:"))
 	fmt.Println("  <objective>        The orchestrator (this instance's Ollama model) splits it into subtasks,")
 	fmt.Println("                     dispatches them to nodes, reviews the results and merges one answer")
-	fmt.Println("  /broadcast GOAL    Send the same goal to every node, without an orchestrator model")
+	fmt.Println("  /broadcast GOAL    Send the same goal to every node, without an orchestrator model (shortcut: /b GOAL)")
 	fmt.Println("  /nodes             Check which nodes are reachable (and that the token is accepted)")
 	fmt.Println("  /attach PATH       Read a file (or a directory's files) and send its contents to nodes with each goal")
 	fmt.Println("  /attached          List attached files")
@@ -618,10 +618,10 @@ func runMaster(list string) error {
 			}
 		}
 		broadcast := false
-		if fields := strings.Fields(line); strings.EqualFold(fields[0], "/broadcast") {
+		if fields := strings.Fields(line); strings.EqualFold(fields[0], "/broadcast") || strings.EqualFold(fields[0], "/b") {
 			line = strings.TrimSpace(line[len(fields[0]):])
 			if line == "" {
-				fmt.Println(warn("Usage: /broadcast GOAL"))
+				fmt.Println(warn("Usage: /broadcast GOAL or /b GOAL"))
 				continue
 			}
 			broadcast = true

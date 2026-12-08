@@ -115,7 +115,16 @@ func ollamaChatOptions() *ChatOptions {
 }
 
 type ChatResponse struct {
-	Message ChatMessage `json:"message"`
+	Message      ChatMessage   `json:"message"`
+	EvalCount    *int64        `json:"eval_count,omitempty"`
+	EvalDuration time.Duration `json:"eval_duration,omitempty"`
+}
+
+func (r ChatResponse) generationRate() (float64, bool) {
+	if r.EvalCount == nil || *r.EvalCount < 0 || r.EvalDuration <= 0 {
+		return 0, false
+	}
+	return float64(*r.EvalCount) / r.EvalDuration.Seconds(), true
 }
 
 type ToolResponse struct {
@@ -259,6 +268,7 @@ func cloneAgentRun(run *AgentRun) *AgentRun {
 	}
 	clone := *run
 	clone.Events = append([]AgentEvent(nil), run.Events...)
+	clone.ModelCalls = append([]modelCallMetric(nil), run.ModelCalls...)
 	clone.CandidateHistory = append([]string(nil), run.CandidateHistory...)
 	clone.UserRequirements = append([]string(nil), run.UserRequirements...)
 	clone.WritableRoots = append([]string(nil), run.WritableRoots...)
@@ -478,33 +488,33 @@ func executeBackgroundCommand(sessionID, runID, command string) (BackgroundJob, 
 	return job, nil
 }
 
-func callOllamaMessageContext(ctx context.Context, messages []ChatMessage, forceJSON, think bool) (ChatMessage, error) {
+func callOllamaMessageContext(ctx context.Context, messages []ChatMessage, forceJSON, think bool) (ChatResponse, error) {
 	requestBody := ChatRequest{Model: modelName, Messages: messages, Stream: false, Think: think, Options: ollamaChatOptions()}
 	if forceJSON {
 		requestBody.Format = "json"
 	}
 	var body bytes.Buffer
 	if err := json.NewEncoder(&body).Encode(requestBody); err != nil {
-		return ChatMessage{}, err
+		return ChatResponse{}, err
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, ollamaURL, &body)
 	if err != nil {
-		return ChatMessage{}, err
+		return ChatResponse{}, err
 	}
 	request.Header.Set("Content-Type", "application/json")
 	response, err := ollamaHTTPClient.Do(request)
 	if err != nil {
-		return ChatMessage{}, err
+		return ChatResponse{}, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return ChatMessage{}, &ollamaHTTPStatusError{StatusCode: response.StatusCode, Status: response.Status}
+		return ChatResponse{}, &ollamaHTTPStatusError{StatusCode: response.StatusCode, Status: response.Status}
 	}
 	var chatResponse ChatResponse
 	if err := json.NewDecoder(response.Body).Decode(&chatResponse); err != nil {
-		return ChatMessage{}, err
+		return ChatResponse{}, err
 	}
-	return chatResponse.Message, nil
+	return chatResponse, nil
 }
 
 // ollamaHTTPStatusError carries the HTTP status code from a non-2xx Ollama
@@ -544,7 +554,7 @@ var ollamaRetryBaseBackoff = 500 * time.Millisecond
 // deadline/cancellation (e.g. the run's 30-minute budget): a retry is never
 // attempted once ctx is done, and the backoff sleep itself is interruptible by
 // ctx, so cancellation always wins over a pending retry.
-func callOllamaMessageWithRetry(ctx context.Context, origin string, messages []ChatMessage, forceJSON, think bool) (ChatMessage, error) {
+func callOllamaMessageWithRetry(ctx context.Context, origin string, messages []ChatMessage, forceJSON, think bool) (ChatResponse, error) {
 	const maxAttempts = 3
 	backoff := ollamaRetryBaseBackoff
 	var lastErr error
@@ -558,27 +568,31 @@ func callOllamaMessageWithRetry(ctx context.Context, origin string, messages []C
 		}
 		lastErr = err
 		if attemptTimedOut || ctx.Err() != nil || attempt == maxAttempts || !isRetryableOllamaTransportError(err) {
-			return ChatMessage{}, err
+			return ChatResponse{}, err
 		}
 		select {
 		case <-ctx.Done():
-			return ChatMessage{}, lastErr
+			return ChatResponse{}, lastErr
 		case <-time.After(backoff):
 		}
 		backoff *= 2
 	}
-	return ChatMessage{}, lastErr
+	return ChatResponse{}, lastErr
 }
 
 func callOllamaWithLogContext(ctx context.Context, origin string, messages []ChatMessage, forceJSON bool) (string, error) {
 	message, err := callOllamaMessageWithLogContext(ctx, origin, messages, forceJSON, thinkingEnabled)
-	return message.Content, err
+	return message.Message.Content, err
 }
 
-func callOllamaMessageWithLogContext(ctx context.Context, origin string, messages []ChatMessage, forceJSON, think bool) (ChatMessage, error) {
+func callOllamaMessageWithLogContext(ctx context.Context, origin string, messages []ChatMessage, forceJSON, think bool) (ChatResponse, error) {
 	started := time.Now()
 	message, err := callOllamaMessageContext(ctx, messages, forceJSON, think)
-	log.Printf("[ollama][%s] messages=%d model=%s json-mode=%v think=%v dur=%s err=%v", origin, len(messages), modelName, forceJSON, think, time.Since(started).Round(time.Millisecond), err)
+	speed := "n/a"
+	if rate, ok := message.generationRate(); ok {
+		speed = fmt.Sprintf("%.2f", rate)
+	}
+	log.Printf("[ollama][%s] messages=%d model=%s json-mode=%v think=%v dur=%s tokens/s=%s err=%v", origin, len(messages), modelName, forceJSON, think, time.Since(started).Round(time.Millisecond), speed, err)
 	return message, err
 }
 

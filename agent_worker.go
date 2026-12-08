@@ -71,41 +71,47 @@ type AgentEvent struct {
 	FileContent      string    `json:"-"`
 }
 
+type modelCallMetric struct {
+	Origin          string  `json:"origin"`
+	TokensPerSecond float64 `json:"tokensPerSecond"`
+}
+
 type AgentRun struct {
-	ID                  string          `json:"id"`
-	SessionID           string          `json:"sessionId"`
-	Goal                string          `json:"goal"`
-	GoalSpec            AgentGoalSpec   `json:"goalSpec"`
-	Status              AgentRunStatus  `json:"status"`
-	Iteration           int             `json:"iteration"`
-	SegmentIteration    int             `json:"segmentIteration"`
-	MaxIterations       int             `json:"maxIterations"`
-	StartedAt           time.Time       `json:"startedAt"`
-	UpdatedAt           time.Time       `json:"updatedAt"`
-	CompletedAt         time.Time       `json:"completedAt,omitempty"`
-	BasePrompt          string          `json:"basePrompt"`
-	BasePromptName      string          `json:"basePromptName"`
-	FinalAnswer         string          `json:"finalAnswer,omitempty"`
-	Error               string          `json:"error,omitempty"`
-	Events              []AgentEvent    `json:"events"`
-	ConsecutiveErrors   int             `json:"consecutiveErrors"`
-	AvailableCommands   []string        `json:"availableCommands"`
-	UnavailableCommands []string        `json:"unavailableCommands,omitempty"`
-	WorkingDirectory    string          `json:"workingDirectory"`
-	WritableRoots       []string        `json:"writableRoots,omitempty"`
-	WrittenFiles        int             `json:"writtenFiles,omitempty"`
-	WrittenBytes        int             `json:"writtenBytes,omitempty"`
-	OperatingSystem     string          `json:"operatingSystem"`
-	ContextSummary      string          `json:"contextSummary,omitempty"`
-	CompactedThrough    int             `json:"compactedThrough,omitempty"`
-	Plan                []AgentPlanStep `json:"plan,omitempty"`
-	CandidateHistory    []string        `json:"candidateHistory,omitempty"`
-	UserRequirements    []string        `json:"userRequirements,omitempty"`
-	AttachmentNote      string          `json:"attachmentNote,omitempty"`
-	AvailableSkills     []SkillMetadata `json:"availableSkills,omitempty"`
-	ActiveSkills        []AgentSkill    `json:"activeSkills,omitempty"`
-	ManualSkills        bool            `json:"manualSkills,omitempty"`
-	SkillsDisabled      bool            `json:"skillsDisabled,omitempty"`
+	ModelCalls          []modelCallMetric `json:"modelCalls,omitempty"`
+	ID                  string            `json:"id"`
+	SessionID           string            `json:"sessionId"`
+	Goal                string            `json:"goal"`
+	GoalSpec            AgentGoalSpec     `json:"goalSpec"`
+	Status              AgentRunStatus    `json:"status"`
+	Iteration           int               `json:"iteration"`
+	SegmentIteration    int               `json:"segmentIteration"`
+	MaxIterations       int               `json:"maxIterations"`
+	StartedAt           time.Time         `json:"startedAt"`
+	UpdatedAt           time.Time         `json:"updatedAt"`
+	CompletedAt         time.Time         `json:"completedAt,omitempty"`
+	BasePrompt          string            `json:"basePrompt"`
+	BasePromptName      string            `json:"basePromptName"`
+	FinalAnswer         string            `json:"finalAnswer,omitempty"`
+	Error               string            `json:"error,omitempty"`
+	Events              []AgentEvent      `json:"events"`
+	ConsecutiveErrors   int               `json:"consecutiveErrors"`
+	AvailableCommands   []string          `json:"availableCommands"`
+	UnavailableCommands []string          `json:"unavailableCommands,omitempty"`
+	WorkingDirectory    string            `json:"workingDirectory"`
+	WritableRoots       []string          `json:"writableRoots,omitempty"`
+	WrittenFiles        int               `json:"writtenFiles,omitempty"`
+	WrittenBytes        int               `json:"writtenBytes,omitempty"`
+	OperatingSystem     string            `json:"operatingSystem"`
+	ContextSummary      string            `json:"contextSummary,omitempty"`
+	CompactedThrough    int               `json:"compactedThrough,omitempty"`
+	Plan                []AgentPlanStep   `json:"plan,omitempty"`
+	CandidateHistory    []string          `json:"candidateHistory,omitempty"`
+	UserRequirements    []string          `json:"userRequirements,omitempty"`
+	AttachmentNote      string            `json:"attachmentNote,omitempty"`
+	AvailableSkills     []SkillMetadata   `json:"availableSkills,omitempty"`
+	ActiveSkills        []AgentSkill      `json:"activeSkills,omitempty"`
+	ManualSkills        bool              `json:"manualSkills,omitempty"`
+	SkillsDisabled      bool              `json:"skillsDisabled,omitempty"`
 }
 
 type AgentPlanStep struct {
@@ -219,6 +225,7 @@ func (s *agentSession) agentSnapshot() *AgentRun {
 	}
 	snapshot := *s.AgentRun
 	snapshot.Events = append([]AgentEvent(nil), s.AgentRun.Events...)
+	snapshot.ModelCalls = append([]modelCallMetric(nil), s.AgentRun.ModelCalls...)
 	snapshot.CandidateHistory = append([]string(nil), s.AgentRun.CandidateHistory...)
 	snapshot.UserRequirements = append([]string(nil), s.AgentRun.UserRequirements...)
 	snapshot.WritableRoots = append([]string(nil), s.AgentRun.WritableRoots...)
@@ -254,6 +261,16 @@ func (s *agentSession) cancelAgentRun() {
 
 func agentRunContext(parent context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(parent, agentRunTimeout)
+}
+
+func (s *agentSession) callModel(ctx context.Context, origin string, messages []ChatMessage, forceJSON, think bool) (ChatMessage, error) {
+	response, err := callOllamaMessageWithRetry(ctx, origin, messages, forceJSON, think)
+	if rate, ok := response.generationRate(); ok {
+		s.mu.Lock()
+		s.AgentRun.ModelCalls = append(s.AgentRun.ModelCalls, modelCallMetric{Origin: origin, TokensPerSecond: rate})
+		s.mu.Unlock()
+	}
+	return response.Message, err
 }
 
 func runAgent(ctx context.Context, sess *agentSession) {
@@ -305,7 +322,7 @@ func runAgent(ctx context.Context, sess *agentSession) {
 			finishAgent(sess, agentFailed, "", err.Error())
 			return
 		}
-		response, err := callOllamaMessageWithRetry(ctx, "agent:"+run.ID, messages, true, sess.ThinkingEnabled)
+		response, err := sess.callModel(ctx, "agent:"+run.ID, messages, true, sess.ThinkingEnabled)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -730,7 +747,7 @@ func compactAgentContext(ctx context.Context, sess *agentSession) {
 		{Role: "system", Content: fmt.Sprintf("Summarize agent-agent history in at most %d tokens. Preserve verified facts, failed approaches, unresolved questions, user constraints, and job IDs. Do not invent information.", agentSummaryTokens)},
 		{Role: "user", Content: "Existing summary:\n" + emptyAgentValue(run.ContextSummary) + "\n\nEvents to compact:\n" + summaryInput},
 	}
-	response, err := callOllamaMessageWithRetry(ctx, "agent-summary:"+run.ID, summaryMessages, false, false)
+	response, err := sess.callModel(ctx, "agent-summary:"+run.ID, summaryMessages, false, false)
 	summary := strings.TrimSpace(response.Content)
 	if err != nil || summary == "" {
 		summary = mergeAgentSummaryFallback(run.ContextSummary, summaryInput)
@@ -822,7 +839,7 @@ func verifyAgentAnswer(ctx context.Context, sess *agentSession, candidate string
 		{Role: "system", Content: "You are an independent critic. Verify the exact candidate agent-agent answer against the objective, expected output, constraints, completion criteria, plan, user feedback, and recorded events. Approve only if the candidate itself contains the complete requested deliverable. Never assume promised, described, or omitted content exists; a preamble without its claimed output is incomplete. Return exactly one JSON object: {\"approved\":true|false,\"feedback\":\"specific reason or empty\",\"evidenceEventIds\":[1,2]}. Cite only event IDs that directly support the answer. Knowledge-only answers may use an empty evidence list."},
 		{Role: "user", Content: userContent, Images: agentImages(sess)},
 	}
-	response, err := callOllamaMessageWithRetry(ctx, "agent-critic:"+run.ID, messages, true, false)
+	response, err := sess.callModel(ctx, "agent-critic:"+run.ID, messages, true, false)
 	if err != nil {
 		return AgentVerification{}, err
 	}

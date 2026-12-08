@@ -24,6 +24,8 @@ make build
 
 Bundled prompts are embedded, so the binary runs from any directory. Use `SYSTEM_PROMPT` for an external base prompt.
 
+In terminal, API node, and master mode, each Ollama chat request logs its generation speed (`tokens/s`, or `n/a` if unavailable). This measures output generation, not prompt processing or network time. Agent run snapshots and API responses include measured rates in `modelCalls`, in call order.
+
 Check Ollama without starting a session:
 
 ```sh
@@ -299,7 +301,7 @@ The master uses its own Ollama model (`OLLAMA_URL`, `OLLAMA_MODEL`, ... read fro
 - **Cleanup:** runs that are not accepted are cancelled when the orchestration ends, on Ctrl+C or SIGTERM, and on errors.
 - **Limits:** at most 16 runs per objective, `RECON_MAX_ITERATIONS` model steps per segment (then continue [c] or stop [s]), and three consecutive invalid model responses end the orchestration.
 
-**Broadcast.** `/broadcast GOAL` skips the orchestrator and sends the same goal to every node. Candidate approval, clarification and continuation are asked per node, and a summary table plus every accepted answer is printed. It works even if the master's Ollama is unreachable.
+**Broadcast.** `/broadcast GOAL` (or `/b GOAL`) skips the orchestrator and sends the same goal to every node. Candidate approval, clarification and continuation are asked per node, and a summary table plus every accepted answer is printed. It works even if the master's Ollama is unreachable.
 
 Other commands: `/attach`, `/attached` and `/detach` manage attached files (see below), `/nodes` checks reachability and that the token is accepted, `/verbose` toggles full node activity (see below), `/m` shows the orchestrator model, `/h` shows help and `/q` exits. Ctrl+C cancels the active runs on all nodes. An unreachable node or one that rejects a run never stops the others.
 
