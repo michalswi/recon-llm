@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -199,6 +203,40 @@ func TestOllamaChatOptionsDefaultsToUnlimitedNumPredict(t *testing.T) {
 	}
 }
 
+func TestModelCallReportsGenerationSpeed(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields, display string
+		measured              bool
+	}{
+		{"measured", `,"eval_count":30,"eval_duration":400000000`, "75.00", true},
+		{"missing count", `,"eval_duration":400000000`, "n/a", false},
+		{"zero duration", `,"eval_count":30,"eval_duration":0`, "n/a", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withTestOllamaServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"message":{"content":"ok"}%s}`, tc.fields)
+			})
+			var output bytes.Buffer
+			previous := log.Writer()
+			log.SetOutput(&output)
+			t.Cleanup(func() { log.SetOutput(previous) })
+			s := &agentSession{AgentRun: &AgentRun{}}
+			reply, err := s.callModel(context.Background(), "agent:test", nil, false, false)
+			if err != nil || reply.Content != "ok" || !strings.Contains(output.String(), "tokens/s="+tc.display+" ") {
+				t.Fatalf("reply=%v err=%v log=%s", reply, err, output.String())
+			}
+			calls := newAgentAPIRunResponse(s.agentSnapshot()).ModelCalls
+			if tc.measured {
+				if len(calls) != 1 || calls[0].TokensPerSecond != 75 || calls[0].Origin != "agent:test" {
+					t.Fatalf("unexpected API metrics: %+v", calls)
+				}
+			} else if len(calls) != 0 {
+				t.Fatalf("unexpected API metrics without a measurement: %+v", calls)
+			}
+		})
+	}
+}
+
 func TestCallOllamaMessageContextSendsNumPredict(t *testing.T) {
 	var captured ChatRequest
 	withTestOllamaServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -231,7 +269,7 @@ func TestCallOllamaMessageWithRetrySucceedsAfterTransientServerError(t *testing.
 	if err != nil {
 		t.Fatalf("expected retry to succeed, got error: %v", err)
 	}
-	if message.Content != "ok" {
+	if message.Message.Content != "ok" {
 		t.Fatalf("unexpected message: %#v", message)
 	}
 	if got := atomic.LoadInt32(&calls); got != 2 {

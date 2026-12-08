@@ -30,7 +30,8 @@ type apiAgentRun struct {
 }
 
 type agentAPIRunResponse struct {
-	ID string `json:"id"`
+	ModelCalls []modelCallMetric `json:"modelCalls,omitempty"`
+	ID         string            `json:"id"`
 	// SessionID names the persisted snapshot at ~/.recon/agent_runs/<sessionId>.json.
 	SessionID           string          `json:"sessionId"`
 	GoalSpec            AgentGoalSpec   `json:"goalSpec"`
@@ -360,6 +361,7 @@ func newAgentAPIRunResponse(run *AgentRun) agentAPIRunResponse {
 		FinalAnswer:         run.FinalAnswer,
 		Error:               run.Error,
 		Events:              run.Events,
+		ModelCalls:          run.ModelCalls,
 		Plan:                run.Plan,
 		AvailableCommands:   run.AvailableCommands,
 		UnavailableCommands: run.UnavailableCommands,

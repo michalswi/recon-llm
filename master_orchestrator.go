@@ -497,7 +497,7 @@ func (o *masterOrchestrator) verify(candidate string) (AgentVerification, error)
 	if err != nil {
 		return AgentVerification{}, err
 	}
-	decoder := json.NewDecoder(strings.NewReader(strings.TrimSpace(response.Content)))
+	decoder := json.NewDecoder(strings.NewReader(strings.TrimSpace(response.Message.Content)))
 	decoder.DisallowUnknownFields()
 	var verification AgentVerification
 	if err := decoder.Decode(&verification); err != nil {
@@ -637,7 +637,7 @@ func orchestrateMaster(ctx context.Context, reader *bufio.Reader, nodes []*maste
 			}
 			continue
 		}
-		raw := strings.TrimSpace(response.Content)
+		raw := strings.TrimSpace(response.Message.Content)
 		action, err := parseMasterAction(raw)
 		if err != nil {
 			strikes++

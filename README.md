@@ -24,6 +24,8 @@ make build
 
 Bundled prompts are embedded, so the binary runs from any directory. Use `SYSTEM_PROMPT` for an external base prompt.
 
+In terminal, API node, and master mode, each Ollama chat request logs its generation speed (`tokens/s`, or `n/a` if unavailable). This measures output generation, not prompt processing or network time. Agent run snapshots and API responses include measured rates in `modelCalls`, in call order.
+
 Check Ollama without starting a session:
 
 ```sh
