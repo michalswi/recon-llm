@@ -61,6 +61,31 @@ At `[goal]:`, type `Please analyze this: `, paste the block, then press Enter on
 
 Plain HTTP to a non-loopback host triggers a startup warning: prompts and responses travel unencrypted. Use HTTPS (with `OLLAMA_CA_CERT` for a private CA) or an encrypted tunnel.
 
+### YAML config file (`-config`)
+
+Instead of (or in addition to) environment variables, a node can load its settings from a YAML file:
+
+```yaml
+# ~/.recon/nodes/recon-net.yaml
+name: recon-net
+description: local network recon
+config:
+  api_address: 127.0.0.1:8080
+  model: gemma4:e2b
+  prompt: prompts/local_network_recon.txt
+```
+
+```sh
+./recon -config ~/.recon/nodes/recon-net.yaml
+```
+
+- `name` and `description` identify the node; recon only prints the name at startup.
+- Every key under `config` is optional: `api_address` (same as `-api-address`), `ollama_url` (`OLLAMA_URL`), `model` (`OLLAMA_MODEL`) and `prompt` (`SYSTEM_PROMPT`).
+- `prompt` is a built-in prompt name (`pentester` or `prompts/pentester.txt`) or a file path. A relative path is looked up next to the config file, then in the current directory. A prompt that cannot be found stops startup.
+- Precedence: command-line flag, then environment variable, then YAML, then default. Without `-config`, behavior is unchanged.
+- Unknown keys, a missing file, or more than one YAML document are errors (exit code 2). The file is limited to 64 KiB.
+- `-config` is for nodes and terminal mode; it cannot be combined with `-master`.
+
 ## Terminal Workflow
 
 Enter an objective to start a run. An existing absolute `.jpg`, `.jpeg`, `.png`, or `.webp` path in the objective is automatically attached for analysis by a vision-capable model.
