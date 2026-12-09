@@ -66,7 +66,37 @@ func main() {
 	checkOllamaModelsFlag := flag.Bool("check-ollama-models", false, "show models available in Ollama (/api/tags), then exit")
 	apiAddressFlag := flag.String("api-address", agentAPIAddress, "run the agent HTTP API at this address")
 	masterFlag := flag.String("master", "", "run as master: comma-separated recon API URLs to orchestrate (e.g. http://a:8080,http://b:8080)")
+	configFlag := flag.String("config", "", "load node settings (name, description, config: api_address, ollama_url, model, prompt) from a YAML file; flags and environment variables take precedence")
 	flag.Parse()
+
+	if path := strings.TrimSpace(*configFlag); path != "" {
+		if strings.TrimSpace(*masterFlag) != "" {
+			fmt.Println(warn("-config cannot be combined with -master."))
+			os.Exit(2)
+		}
+		cfg, err := loadNodeConfig(path)
+		if err == nil {
+			err = cfg.apply(path)
+		}
+		if err != nil {
+			fmt.Println(warn("Config failed:"), err)
+			os.Exit(2)
+		}
+		apiFlagSet := false
+		flag.Visit(func(f *flag.Flag) {
+			if f.Name == "api-address" {
+				apiFlagSet = true
+			}
+		})
+		if !apiFlagSet && strings.TrimSpace(*apiAddressFlag) == "" {
+			*apiAddressFlag = cfg.Config.APIAddress
+		}
+		if cfg.Name != "" {
+			fmt.Println(info("Config: " + path + " (node " + cfg.Name + ")"))
+		} else {
+			fmt.Println(info("Config: " + path))
+		}
+	}
 
 	if strings.TrimSpace(*masterFlag) != "" {
 		if strings.TrimSpace(*apiAddressFlag) != "" {
