@@ -16,7 +16,7 @@ const (
 //go:embed prompts/*.txt
 var embeddedPrompts embed.FS
 
-var version = "v0.2.3"
+var version = "v0.2.4"
 
 var defaultSystemPrompt = loadDefaultSystemPrompt()
 

@@ -15,6 +15,7 @@ A user submits an objective. The backend worker repeatedly asks the model for on
 - `agent_api.go`: opt-in HTTP entry point for creating, inspecting, resuming, approving, and cancelling agent runs.
 - `agent_worker.go`: run/event model, limits, strict action parser, planning, context compaction, tool execution, critic verification, and cleanup.
 - `skills.go`: external skill discovery, YAML metadata validation, frozen per-run catalogs, activation limits, and shared worker/critic instruction context.
+- `nodeconfig.go`: optional `-config` YAML file (`name`, `description`, `config.{api_address,ollama_url,model,prompt}`); strict decoding, built-in-or-file prompt resolution, and application of values only where no environment variable is set.
 - `comm.go`: command-name allowlist.
 - `help.go`: terminal help and system-prompt selection.
 - `fileextract.go`: local document and packet-capture extraction utilities.
@@ -43,6 +44,8 @@ A user submits an objective. The backend worker repeatedly asks the model for on
 | `RECON_API_ADDRESS` | unset | Run the HTTP API at this address instead of the terminal |
 | `RECON_API_RUN_RETENTION_MINUTES` | `30` | Minutes after a run reaches a terminal status (`completed`/`failed`/`cancelled`/`limit_reached`) before it is evicted from the in-memory API run registry; `0` disables eviction. The on-disk snapshot remains the audit record either way |
 | `RECON_API_TOKEN` | unset | When set, the API requires `Authorization: Bearer <token>` on every endpoint (constant-time comparison). In master mode the same variable is sent to every node |
+
+`-config FILE` loads the settings `api_address`, `ollama_url`, `model` and `prompt` from YAML (see [README](README.md#yaml-config-file--config)). Precedence is flag, then environment variable, then YAML, then default; YAML only fills values whose environment variable is unset, and `-config` cannot be combined with `-master`. Config errors (unknown key, missing file, unresolvable prompt) exit with code 2.
 
 All Ollama requests go through a shared HTTP client (`ollamaHTTPClient` in [runtime.go](runtime.go)). If `OLLAMA_URL` uses plain HTTP to a non-loopback host, a startup warning is printed since prompts and responses would cross the network unencrypted and readable/alterable by a network attacker; use `https://` (optionally with `OLLAMA_CA_CERT`) or an encrypted tunnel instead.
 
