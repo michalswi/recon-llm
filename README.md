@@ -92,7 +92,7 @@ config:
 
 ### Critic prompts
 
-The critic that verifies every candidate answer uses a built-in prompt (`prompts/_critic_agent.txt` for agents, `prompts/_critic_master.txt` for the master). You can add your own acceptance criteria without replacing it:
+The critic that verifies every candidate answer uses a built-in prompt (`prompts/_critic_agent.txt` for agents, `prompts/_critic_master.txt` for the master - ochestrator). You can add your own acceptance criteria without replacing it:
 
 ```sh
 RECON_CRITIC_PROMPT=./my_critic.txt ./recon -api-address 127.0.0.1:8080
