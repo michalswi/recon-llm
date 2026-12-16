@@ -60,6 +60,8 @@ At `[goal]:`, type `Please analyze this: `, paste the block, then press Enter on
 | `RECON_API_ADDRESS` | unset | Run the HTTP API at this address instead of the terminal |
 | `RECON_API_RUN_RETENTION_MINUTES` | `30` | Minutes to retain finished API runs in memory; `0` disables eviction |
 | `RECON_API_TOKEN` | unset | API: require `Authorization: Bearer <token>` on every request. Master mode (`-master`): token sent to every node |
+| `RECON_CRITIC_PROMPT` | unset | Extra acceptance criteria appended to the agent critic prompt: a built-in prompt name or a file path (max 16 KiB). See [Critic prompts](#critic-prompts) |
+| `RECON_MASTER_CRITIC_PROMPT` | unset | Same, for the master critic in `-master` mode |
 
 Plain HTTP to a non-loopback host triggers a startup warning: prompts and responses travel unencrypted. Use HTTPS (with `OLLAMA_CA_CERT` for a private CA) or an encrypted tunnel.
 
@@ -82,11 +84,30 @@ config:
 ```
 
 - `name` and `description` identify the node; recon only prints the name at startup.
-- Every key under `config` is optional: `api_address` (same as `-api-address`), `ollama_url` (`OLLAMA_URL`), `model` (`OLLAMA_MODEL`) and `prompt` (`SYSTEM_PROMPT`).
+- Every key under `config` is optional: `api_address` (same as `-api-address`), `ollama_url` (`OLLAMA_URL`), `model` (`OLLAMA_MODEL`), `prompt` (`SYSTEM_PROMPT`) and `critic_prompt` (`RECON_CRITIC_PROMPT`, see [Critic prompts](#critic-prompts)).
 - `prompt` is a built-in prompt name (`pentester` or `prompts/pentester.txt`) or a file path. A relative path is looked up next to the config file, then in the current directory. A prompt that cannot be found stops startup.
 - Precedence: command-line flag, then environment variable, then YAML, then default. Without `-config`, behavior is unchanged.
 - Unknown keys, a missing file, or more than one YAML document are errors (exit code 2). The file is limited to 64 KiB.
 - `-config` is for nodes and terminal mode; it cannot be combined with `-master`.
+
+### Critic prompts
+
+The critic that verifies every candidate answer uses a built-in prompt (`prompts/_critic_agent.txt` for agents, `prompts/_critic_master.txt` for the master). You can add your own acceptance criteria without replacing it:
+
+```sh
+RECON_CRITIC_PROMPT=./my_critic.txt ./recon -api-address 127.0.0.1:8080
+```
+
+```text
+# my_critic.txt
+Approve network findings only if each host, port and service is quoted from command output.
+Reject any CVE that was not confirmed by an observation.
+```
+
+- The text is appended to the built-in prompt as `ADDITIONAL ACCEPTANCE CRITERIA`. It adds to the built-in rules and can't change the required JSON output, so a mistake in it can't break the protocol.
+- Set it per node with `critic_prompt` in the YAML (relative paths resolve next to the config file) or with `RECON_CRITIC_PROMPT`, which wins over YAML. `RECON_MASTER_CRITIC_PROMPT` does the same for `-master`.
+- The value is a built-in prompt name or a file path, at most 16 KiB. A missing, empty or oversized file stops startup (exit code 2).
+- It is read once at startup. Code checks (command validation, evidence references, heuristic gates) still apply, and a stricter critic prompt is only as good as the critic model.
 
 ## Terminal Workflow
 

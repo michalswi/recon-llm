@@ -108,6 +108,11 @@ func main() {
 		}
 	}
 
+	if err := loadCriticPromptsFromEnv(); err != nil {
+		fmt.Println(warn("Config failed:"), err)
+		os.Exit(2)
+	}
+
 	if strings.TrimSpace(*masterFlag) != "" {
 		if strings.TrimSpace(*apiAddressFlag) != "" {
 			fmt.Println(warn("-master cannot be combined with -api-address (or RECON_API_ADDRESS)."))

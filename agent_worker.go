@@ -836,7 +836,7 @@ func verifyAgentAnswer(ctx context.Context, sess *agentSession, candidate string
 		userContent += "\n\nWRITTEN FILE CONTENT (in-memory critic evidence; not persisted or exposed by the API):\n" + writtenFiles
 	}
 	messages := []ChatMessage{
-		{Role: "system", Content: "You are an independent critic. Verify the exact candidate agent-agent answer against the objective, expected output, constraints, completion criteria, plan, user feedback, and recorded events. Approve only if the candidate itself contains the complete requested deliverable. Never assume promised, described, or omitted content exists; a preamble without its claimed output is incomplete. Return exactly one JSON object: {\"approved\":true|false,\"feedback\":\"specific reason or empty\",\"evidenceEventIds\":[1,2]}. Cite only event IDs that directly support the answer. Knowledge-only answers may use an empty evidence list."},
+		{Role: "system", Content: criticSystemPrompt("_critic_agent.txt", agentCriticExtra)},
 		{Role: "user", Content: userContent, Images: agentImages(sess)},
 	}
 	response, err := sess.callModel(ctx, "agent-critic:"+run.ID, messages, true, false)
