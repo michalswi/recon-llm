@@ -560,7 +560,7 @@ func runMaster(list string) error {
 	if agentAPIToken == "" {
 		fmt.Println(info("RECON_API_TOKEN is not set; no Authorization header will be sent."))
 	}
-	fmt.Println(info(fmt.Sprintf("Master mode: %d node(s); orchestrator model %s", len(nodes), modelName)))
+	fmt.Println(info(fmt.Sprintf("recon %s - Master mode: %d node(s); orchestrator model %s", version, len(nodes), modelName)))
 	checkContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	printMasterNodes(checkContext, nodes, os.Stdout)
 	if message, err := checkOllamaReachable(checkContext, ollamaURL); err != nil {

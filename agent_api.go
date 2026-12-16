@@ -148,7 +148,7 @@ func runAgentAPIServer(address string) error {
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       time.Minute,
 	}
-	fmt.Printf("Agent API listening on http://%s\n", address)
+	fmt.Printf("recon %s - Agent API listening on http://%s\n", version, address)
 	if agentAPIToken != "" {
 		fmt.Println(info("Bearer token authentication is enabled (RECON_API_TOKEN)."))
 	}

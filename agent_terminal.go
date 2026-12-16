@@ -67,7 +67,17 @@ func main() {
 	apiAddressFlag := flag.String("api-address", agentAPIAddress, "run the agent HTTP API at this address")
 	masterFlag := flag.String("master", "", "run as master: comma-separated recon API URLs to orchestrate (e.g. http://a:8080,http://b:8080)")
 	configFlag := flag.String("config", "", "load node settings (name, description, config: api_address, ollama_url, model, prompt) from a YAML file; flags and environment variables take precedence")
+	versionFlag := flag.Bool("version", false, "print the version, then exit")
+	flag.Usage = func() {
+		fmt.Fprintf(flag.CommandLine.Output(), "recon %s\n\nUsage of %s:\n", version, os.Args[0])
+		flag.PrintDefaults()
+	}
 	flag.Parse()
+
+	if *versionFlag {
+		fmt.Println("recon " + version)
+		return
+	}
 
 	if path := strings.TrimSpace(*configFlag); path != "" {
 		if strings.TrimSpace(*masterFlag) != "" {
@@ -310,10 +320,12 @@ func handleAgentCLICommand(input string) bool {
 		handleEditSystemPrompt()
 	case "/think-on":
 		thinkingEnabled = true
-		fmt.Println(success("Thinking enabled."))
+		fmt.Println(success("Thinking enabled. Reasoning is shown collapsed; use /think-show [N|all] to expand."))
 	case "/think-off":
 		thinkingEnabled = false
 		fmt.Println(info("Thinking disabled."))
+	case "/think-show":
+		handleThinkShowCommand(input)
 	default:
 		return false
 	}
@@ -404,7 +416,7 @@ func runTerminalAgent(reader *bufio.Reader, request AgentRequest) error {
 
 		switch run.Status {
 		case agentWaitingContinue:
-			decision, err := promptLine(reader, "Iteration budget reached. Continue [c] or stop [s]: ")
+			decision, err := promptLineThink(reader, "Iteration budget reached. Continue [c] or stop [s]: ")
 			if err != nil {
 				finishAgent(sess, agentCancelled, "", "continuation input closed")
 				_ = sess.persist()
@@ -421,7 +433,7 @@ func runTerminalAgent(reader *bufio.Reader, request AgentRequest) error {
 				fmt.Println(warn("Choose c or s."))
 			}
 		case agentWaitingInput:
-			feedback, err := promptLine(reader, "Clarification: ")
+			feedback, err := promptLineThink(reader, "Clarification: ")
 			if err != nil {
 				return err
 			}
@@ -433,7 +445,7 @@ func runTerminalAgent(reader *bufio.Reader, request AgentRequest) error {
 		case agentWaitingApproval:
 			fmt.Println(separatorLine())
 			fmt.Println(assistantLabel(), run.FinalAnswer)
-			decision, err := promptLine(reader, "Accept [a], revise [r], or stop [s]: ")
+			decision, err := promptLineThink(reader, "Accept [a], revise [r], or stop [s]: ")
 			if err != nil {
 				return err
 			}
@@ -518,7 +530,7 @@ func newTerminalAgentSession(request AgentRequest) (*agentSession, error) {
 		skillCatalog:       skills,
 	}
 	sess.eventSink = printAgentEvent
-
+	resetTerminalThinking()
 	goalDescription := request.Goal
 	var attachmentNote strings.Builder
 	attachmentTextRemaining := maxAgentAttachmentText
@@ -778,6 +790,7 @@ func resumeAgent(sess *agentSession, feedback string) {
 }
 
 func printAgentEvent(event AgentEvent) {
+	recordTerminalThinking(event.Thinking)
 	switch event.Kind {
 	case "status":
 		if event.Text == "Agent run started" {
@@ -835,6 +848,16 @@ func promptLine(reader *bufio.Reader, label string) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(line), nil
+}
+
+// promptLineThink is promptLine that also answers /think-show while a run waits for the user.
+func promptLineThink(reader *bufio.Reader, label string) (string, error) {
+	for {
+		line, err := promptLine(reader, label)
+		if err != nil || !handleThinkShowCommand(line) {
+			return line, err
+		}
+	}
 }
 
 func readGoalLine(reader *bufio.Reader) (string, error) {

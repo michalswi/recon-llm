@@ -38,6 +38,7 @@ func printHelp() {
 		{"/skill auto", "Enable automatic selection for typed goals; clear attached skills"},
 		{"/think-on", "Enable model reasoning"},
 		{"/think-off", "Disable model reasoning"},
+		{"/think-show [N|all]", "Expand collapsed reasoning of the current run (latest by default)"},
 	}
 	writer := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	for _, command := range commands {
