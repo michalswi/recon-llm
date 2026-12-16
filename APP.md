@@ -156,6 +156,30 @@ Install only trusted skills without secrets: active instructions are sent to Oll
 
 `check_job` and `get_job` wait for running jobs to finish, using their completion signal rather than repeated model polling. A check consumes one iteration, but the wait consumes no additional iterations or model calls. Already-finished jobs return immediately. Cancellation and the active segment deadline interrupt the wait. `list_jobs` remains an immediate overview; repeated calls still consume iterations. Background jobs have a separate 1-hour timeout and continue during user-decision pauses, including `waiting_continue`; ending the run cleans them up.
 
+### Automatic checks
+
+**Agent mode** (each model response passes these in order):
+
+1. **Strict parsing:** exactly one JSON action; unknown fields and trailing content are rejected. A response cut off mid-JSON asks for a shorter answer and does not count as a failure.
+2. **State and field scope:** the action must be valid in the run's current state and may carry only the fields that action allows.
+3. **Command validation:** a single physical line, a name on the allowlist, and `sh`/`xargs` invocations inspected. The allowlist is not a security boundary.
+4. **Write validation:** `write_file` needs an authorized writable root, size limits, no overwrite by default, and no symlink or non-regular destination.
+5. **Heuristic gates:** code goals need a fenced code block and command goals need a matching command observation, otherwise the candidate is blocked (`[agent-heuristic]` log lines).
+6. **Evidence:** completed plan steps must cite valid event references.
+7. **Failure and time limits:** three consecutive failures, the iteration budget, the 30-minute segment deadline, and model-request and command timeouts.
+8. **Critic:** a separate model call must approve the candidate; a rejection returns to the worker as revision feedback.
+9. **User approval:** accept, revise or stop.
+
+**Master (orchestrator) mode:**
+
+1. **Strict parsing:** one JSON action from the master's own action set.
+2. **Dispatch approval:** the user approves every dispatch to nodes.
+3. **Node requests:** bearer token, no redirects followed, warning for plain HTTP.
+4. **Node responses:** treated as untrusted data; control characters are stripped and text is truncated before the orchestrator sees it.
+5. **Node-side checks:** each node already ran the agent checks above, including its critic, before returning a candidate.
+6. **Master critic:** checks the merged answer against the node results and rejects unsupported claims and glossed-over failed or unreachable runs.
+7. **User approval:** the user approves the final answer.
+
 ## Command and Trust Boundary
 
 The nominal command allowlist is defined in `comm.go`. Agent commands are validated before execution, but execution is not sandboxed and uses the operating-system permissions of the recon process. Background commands use `bash -c`; run cleanup cancels jobs owned by that run.
