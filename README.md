@@ -32,6 +32,8 @@ Check Ollama without starting a session:
 ./recon -check-ollama         # Reachability and model count
 ./recon -check-ollama-ps      # Currently loaded models
 ./recon -check-ollama-models  # Available models
+./recon --version             # Print the version and exit
+./recon --help                # List all flags
 ```
 
 `-check-ollama` prints the reachable URL and model count and exits `0`, or prints the connection error and exits `1`.
@@ -108,6 +110,8 @@ At the iteration limit, choose continue [c] or stop [s]. Continuing, clarifying,
 Background `check_job`/`get_job` actions wait without extra model calls or iterations; cancellation and the segment deadline still apply. Jobs continue during user-decision pauses, have a separate 1-hour timeout, and are cleaned up when the run ends.
 
 Use `/h` for all controls. During a session, `/ollama` checks reachability, `/ollama-ps` lists loaded models, and `/ollama-ls` lists available models. Prompt and thinking-mode changes apply to subsequent runs.
+
+With `/think-on`, the model's reasoning is not printed in full. Each step that has reasoning shows one dim line such as `▸ thinking #2 (840 chars) - /think-show 2 to expand`. Run `/think-show` (latest), `/think-show N` or `/think-show all` at the goal prompt, or at the clarification, continue and approval prompts, to expand it. Reasoning is kept in memory for the current terminal run only; the API and run snapshots still carry it in each event's `thinking` field.
 
 ## External Skills
 

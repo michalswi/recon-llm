@@ -2,8 +2,7 @@ GOLANG_VERSION := 1.26.10
 ALPINE_VERSION := 3.23
 
 APP_NAME := recon
-APP_VERSION := 0.2.4
-# + vars.go
+APP_VERSION := $(shell awk -F'"' '/^var version = / {print $$2}' vars.go)
 
 GIT_REPO := github.com/michalswi/recon
 DOCKER_REPO := michalsw
