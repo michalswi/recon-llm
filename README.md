@@ -377,6 +377,14 @@ Other commands: `/attach`, `/attached` and `/detach` manage attached files (see 
 
 ### Watching what nodes do
 
+In `/broadcast` mode, usage appears directly below each accepted answer in the final summary, not between approval prompts. In orchestrator mode, it appears when the orchestrator accepts each node's answer:
+
+```text
+127.0.0.1:8088 | 2 iterations | 1240 tokens | 42.30 tok/s | 8.2s
+```
+
+Tokens include input and output across all worker, critic and compaction calls. Speed measures output generation only. Elapsed time includes waits for feedback and approval. `+` marks partial counts; `n/a` means the metric is unavailable, including on older nodes.
+
 In an interactive terminal, both orchestrated runs and `/broadcast` show a dimmed progress table. After the first table, only changed rows appear, without repeating the header. Each row shows status, segment iterations, completed plan steps, result indicator and last API request latency. The display uses existing requests only; it does not poll idle nodes or print answer contents in the table.
 
 By default the master prints each node's commands, failed commands (with the first line of the error), warnings and errors, so a stuck node shows its failing command instead of silence. `/verbose` toggles the full view: command output, plans, clarifications, critic feedback and rejected candidates. The toggle lasts for the master session and applies to both orchestrator runs and `/broadcast`.

@@ -465,6 +465,7 @@ func (o *masterOrchestrator) respond(run *masterRun, action masterAction) string
 	switch action.Decision {
 	case "accept":
 		run.accepted = true
+		node.printFinalUsage(o.out)
 		run.result = updated.FinalAnswer
 		if run.result == "" {
 			run.result = previous

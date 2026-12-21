@@ -12,7 +12,7 @@ A user submits an objective. The backend worker repeatedly asks the model for on
 
 - `runtime.go`: shared data types, Ollama client, Ollama reachability check, background jobs, statistics, and persistence helpers.
 - `agent_terminal.go`: terminal entry point, structured goal input, attachment paths, live event rendering, clarification, approval, revision, and cancellation.
-- `terminal_dashboard.go`: interactive status line, plan checklist, run summary, `/usage` and master progress table. Terminal-only usage aggregates successful Ollama responses across segments under the session lock; API and snapshot metrics are unchanged. The status ticker stops before each input prompt. The master dashboard uses existing node responses without additional API requests.
+- `terminal_dashboard.go`: interactive status line, plan checklist, run summary, `/usage` and master progress table. Usage aggregates successful Ollama responses across segments under the session lock. Completed API runs can include `usage` (`totalTokens`, `partial`, `tokensPerSecond`) for the master's per-node approval summary. Persisted snapshots are unchanged. The status ticker stops before each input prompt. The master dashboard uses existing node responses without additional API requests.
 - `agent_api.go`: opt-in HTTP entry point for creating, inspecting, resuming, approving, and cancelling agent runs.
 - `agent_worker.go`: run/event model, limits, strict action parser, planning, context compaction, tool execution, critic verification, and cleanup.
 - `skills.go`: external skill discovery, YAML metadata validation, frozen per-run catalogs, activation limits, and shared worker/critic instruction context.

@@ -77,6 +77,7 @@ type modelCallMetric struct {
 }
 
 type AgentRun struct {
+	usageTotal          tokenCounts
 	ModelCalls          []modelCallMetric `json:"modelCalls,omitempty"`
 	ID                  string            `json:"id"`
 	SessionID           string            `json:"sessionId"`
@@ -224,6 +225,9 @@ func (s *agentSession) agentSnapshot() *AgentRun {
 		return nil
 	}
 	snapshot := *s.AgentRun
+	if s.usage != nil {
+		snapshot.usageTotal = s.usage.total
+	}
 	snapshot.Events = append([]AgentEvent(nil), s.AgentRun.Events...)
 	snapshot.ModelCalls = append([]modelCallMetric(nil), s.AgentRun.ModelCalls...)
 	snapshot.CandidateHistory = append([]string(nil), s.AgentRun.CandidateHistory...)

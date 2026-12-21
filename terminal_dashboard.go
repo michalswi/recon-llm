@@ -252,6 +252,33 @@ func runWithStatus(ctx context.Context, sess *agentSession) {
 	runAgent(ctx, sess)
 }
 
+func (n *masterNode) printFinalUsage(out io.Writer) {
+	run := n.run
+	if run.Status != agentCompleted {
+		return
+	}
+	tokens, speed, elapsed := "n/a", "n/a", "n/a"
+	if u := run.Usage; u != nil {
+		if u.TotalTokens != nil && *u.TotalTokens >= 0 {
+			tokens = fmt.Sprint(*u.TotalTokens)
+			if u.Partial {
+				tokens += "+"
+			}
+		}
+		if u.TokensPerSecond != nil && *u.TokensPerSecond >= 0 {
+			speed = fmt.Sprintf("%.2f", *u.TokensPerSecond)
+		}
+	}
+	if !run.StartedAt.IsZero() && !run.CompletedAt.Before(run.StartedAt) {
+		elapsed = run.CompletedAt.Sub(run.StartedAt).Round(time.Millisecond).String()
+	}
+	line := fmt.Sprintf("%s | %d iterations | %s tokens | %s tok/s | %s", dashboardText(n.label), run.Iteration, tokens, speed, elapsed)
+	if interactiveOutput(out) {
+		line = dimText(line)
+	}
+	fmt.Fprintln(out, line)
+}
+
 func showMasterDashboard(out io.Writer, nodes []*masterNode) {
 	if interactiveOutput(out) {
 		printMasterDashboard(out, nodes)

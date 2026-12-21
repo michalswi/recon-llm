@@ -409,7 +409,6 @@ func runMasterRequest(ctx context.Context, reader *bufio.Reader, nodes []*master
 			fmt.Fprintln(out, warn("Master stopped."))
 			return nil
 		}
-		showMasterDashboard(out, nodes)
 		allFinished := true
 		for _, node := range nodes {
 			if !node.finished() {
@@ -417,8 +416,13 @@ func runMasterRequest(ctx context.Context, reader *bufio.Reader, nodes []*master
 			}
 		}
 		if allFinished {
+			if interactiveOutput(out) {
+				fmt.Fprintln(out, separatorLine())
+				printMasterDashboard(out, nodes)
+			}
 			break
 		}
+		showMasterDashboard(out, nodes)
 
 		forEachMasterNode(nodes, func(node *masterNode) {
 			if node.status != agentRunning {
@@ -482,8 +486,10 @@ func printMasterSummary(nodes []*masterNode, out io.Writer) {
 			fmt.Fprintln(out, separatorLine())
 			fmt.Fprintln(out, accent("["+node.label+"]"))
 			fmt.Fprintln(out, sanitizeRemoteText(node.run.FinalAnswer))
+			node.printFinalUsage(out)
 		}
 	}
+	fmt.Fprintln(out, separatorLine())
 }
 
 func printMasterNodes(ctx context.Context, nodes []*masterNode, out io.Writer) {
