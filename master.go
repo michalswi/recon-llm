@@ -37,15 +37,17 @@ var (
 // masterNode is one remote recon API instance and the state of its current run.
 // A node is only accessed from one goroutine at a time.
 type masterNode struct {
-	base     string
-	label    string
-	token    string
-	client   *http.Client
-	run      agentAPIRunResponse
-	status   AgentRunStatus
-	errText  string
-	failures int
-	shown    int
+	base          string
+	label         string
+	token         string
+	client        *http.Client
+	run           agentAPIRunResponse
+	status        AgentRunStatus
+	errText       string
+	failures      int
+	shown         int
+	latency       time.Duration
+	lastDashboard string
 }
 
 func newMasterHTTPClient() *http.Client {
@@ -107,6 +109,8 @@ func sanitizeRemoteText(text string) string {
 }
 
 func (n *masterNode) call(ctx context.Context, method, path string, in, out any) error {
+	start := time.Now()
+	defer func() { n.latency = time.Since(start) }()
 	var body io.Reader
 	if in != nil {
 		data, err := json.Marshal(in)
@@ -405,6 +409,7 @@ func runMasterRequest(ctx context.Context, reader *bufio.Reader, nodes []*master
 			fmt.Fprintln(out, warn("Master stopped."))
 			return nil
 		}
+		showMasterDashboard(out, nodes)
 		allFinished := true
 		for _, node := range nodes {
 			if !node.finished() {
@@ -428,6 +433,7 @@ func runMasterRequest(ctx context.Context, reader *bufio.Reader, nodes []*master
 			}
 			node.update(run)
 		})
+		showMasterDashboard(out, nodes)
 		prompted := false
 		for _, node := range nodes {
 			node.printNewEvents(out)

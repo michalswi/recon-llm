@@ -265,10 +265,13 @@ func agentRunContext(parent context.Context) (context.Context, context.CancelFun
 
 func (s *agentSession) callModel(ctx context.Context, origin string, messages []ChatMessage, forceJSON, think bool) (ChatMessage, error) {
 	response, err := callOllamaMessageWithRetry(ctx, origin, messages, forceJSON, think)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.usage != nil && err == nil {
+		s.usage.record(origin, response)
+	}
 	if rate, ok := response.generationRate(); ok {
-		s.mu.Lock()
 		s.AgentRun.ModelCalls = append(s.AgentRun.ModelCalls, modelCallMetric{Origin: origin, TokensPerSecond: rate})
-		s.mu.Unlock()
 	}
 	return response.Message, err
 }

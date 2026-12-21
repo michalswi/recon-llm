@@ -111,6 +111,10 @@ Reject any CVE that was not confirmed by an observation.
 
 ## Terminal Workflow
 
+On an interactive terminal, a live status line shows elapsed wall time, the current segment's iteration budget, reported tokens, active jobs, plan progress and model. The checklist refreshes when the plan changes: `[x]` completed, `[>]` first pending step, `[ ]` other pending steps. The worker can complete steps out of order. A summary card shows the final status, duration, lifetime iterations, tool calls, failures, revisions and generation speed.
+
+Use `/usage` at the goal prompt or while answering a clarification, continuation, approval or revision prompt. It shows the current or last run's successful model calls, input and output tokens, and generation speed by worker, critic and context compaction. `+` means a partial count; `n/a` means no measurement. Context shows the latest prompt count, relative to `OLLAMA_NUM_CTX` when configured, not cumulative token usage. Metrics stay in memory. Automatic dashboards are disabled for piped input, redirected output and `TERM=dumb`.
+
 Enter an objective to start a run. An existing absolute `.jpg`, `.jpeg`, `.png`, or `.webp` path in the objective is automatically attached for analysis by a vision-capable model.
 
 - `/agent [GOAL]` opens a guided task form (examples below).
@@ -356,6 +360,8 @@ The master uses its own Ollama model (`OLLAMA_URL`, `OLLAMA_MODEL`, ... read fro
 Other commands: `/attach`, `/attached` and `/detach` manage attached files (see below), `/nodes` checks reachability and that the token is accepted, `/verbose` toggles full node activity (see below), `/m` shows the orchestrator model, `/h` shows help and `/q` exits. Ctrl+C cancels the active runs on all nodes. An unreachable node or one that rejects a run never stops the others.
 
 ### Watching what nodes do
+
+In an interactive terminal, both orchestrated runs and `/broadcast` show a table when node progress changes. It shows the last known status, segment iterations, completed plan steps, result indicator and last API request latency. The display uses existing requests only; it does not poll idle nodes or print answer contents in the table.
 
 By default the master prints each node's commands, failed commands (with the first line of the error), warnings and errors, so a stuck node shows its failing command instead of silence. `/verbose` toggles the full view: command output, plans, clarifications, critic feedback and rejected candidates. The toggle lasts for the master session and applies to both orchestrator runs and `/broadcast`.
 

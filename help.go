@@ -39,6 +39,7 @@ func printHelp() {
 		{"/think-on", "Enable model reasoning"},
 		{"/think-off", "Disable model reasoning"},
 		{"/think-show [N|all]", "Expand collapsed reasoning of the current run (latest by default)"},
+		{"/usage", "Show token counts, context and generation speed for the current or last run"},
 	}
 	writer := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	for _, command := range commands {

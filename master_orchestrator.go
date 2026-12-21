@@ -335,6 +335,7 @@ func (o *masterOrchestrator) dispatch(action masterAction) (string, bool, error)
 	node.update(created)
 	o.runs = append(o.runs, &masterRun{id: id, alias: alias, node: node, goal: action.Goal})
 	o.say("%s started on %s", id, template.label)
+	o.showDashboard()
 	note := ""
 	if len(selected) > 0 {
 		note = " File contents were sent with it: " + strings.ReplaceAll(masterAttachmentsSummary(selected), "\n", "; ") + "."
@@ -343,6 +344,14 @@ func (o *masterOrchestrator) dispatch(action masterAction) (string, bool, error)
 		}
 	}
 	return fmt.Sprintf("Dispatched %s to %s. Status: %s.%s Use check_run to wait for it.", id, alias, node.status, note), false, nil
+}
+
+func (o *masterOrchestrator) showDashboard() {
+	nodes := make([]*masterNode, 0, len(o.runs))
+	for _, run := range o.runs {
+		nodes = append(nodes, run.node)
+	}
+	showMasterDashboard(o.out, nodes)
 }
 
 func (o *masterOrchestrator) checkRun(run *masterRun) string {
@@ -359,6 +368,7 @@ func (o *masterOrchestrator) checkRun(run *masterRun) string {
 			node.update(updated)
 		}
 		node.printNewEvents(o.out)
+		o.showDashboard()
 		if node.status != agentRunning {
 			break
 		}
@@ -451,6 +461,7 @@ func (o *masterOrchestrator) respond(run *masterRun, action masterAction) string
 	}
 	previous := node.run.FinalAnswer
 	node.update(updated)
+	o.showDashboard()
 	switch action.Decision {
 	case "accept":
 		run.accepted = true
