@@ -54,7 +54,7 @@ A user submits an objective. The backend worker repeatedly asks the model for on
 All Ollama requests go through a shared HTTP client (`ollamaHTTPClient` in [runtime.go](runtime.go)). If `OLLAMA_URL` uses plain HTTP to a non-loopback host, a startup warning is printed since prompts and responses would cross the network unencrypted and readable/alterable by a network attacker; use `https://` (optionally with `OLLAMA_CA_CERT`) or an encrypted tunnel instead.
 
 
-The application sends non-streaming chat requests. Agent calls set `format: "json"`; thinking is controlled with `/think-on` and `/think-off`. In the terminal, reasoning is shown as one collapsed line per step and expanded with `/think-show [N|all]` (`terminal_thinking.go`; in-memory, current run only); master mode has no think commands. A model response that is cut off mid-JSON (e.g. a long code answer hitting the model's own output limit) is detected and treated as a revision request asking for a shorter, complete answer, rather than spending one of the run's 3 consecutive-failure strikes.
+The application sends non-streaming chat requests. Agent calls set `format: "json"`; thinking is controlled with `/think-on` and `/think-off`. In the terminal, reasoning is shown as one collapsed line per step. `/think-show [N|all]` expands the current run; `/think-history [RUN [N|all]]` browses the last 10 runs with reasoning, newest first (`terminal_thinking.go`, in memory only). Master mode has no think commands. A model response that is cut off mid-JSON (e.g. a long code answer hitting the model's own output limit) is detected and treated as a revision request asking for a shorter, complete answer, rather than spending one of the run's 3 consecutive-failure strikes.
 
 ## Diagnostics
 

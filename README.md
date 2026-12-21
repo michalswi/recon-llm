@@ -136,7 +136,21 @@ Background `check_job`/`get_job` actions wait without extra model calls or itera
 
 Use `/h` for all controls. During a session, `/ollama` checks reachability, `/ollama-ps` lists loaded models, and `/ollama-ls` lists available models. Prompt and thinking-mode changes apply to subsequent runs.
 
-With `/think-on`, the model's reasoning is not printed in full. Each step that has reasoning shows one dim line such as `▸ thinking #2 (840 chars) - /think-show 2 to expand`. Run `/think-show` (latest), `/think-show N` or `/think-show all` at the goal prompt, or at the clarification, continue and approval prompts, to expand it. Reasoning is kept in memory for the current terminal run only; the API and run snapshots still carry it in each event's `thinking` field.
+### Viewing reasoning
+
+Run `/think-on` before entering a goal. Each goal starts a **run**, which can have several numbered reasoning **steps**. Steps appear collapsed by default.
+
+| Command | What it shows |
+|---|---|
+| `/think-show` | Latest step in the current run |
+| `/think-show 2` | Step 2 in the current run |
+| `/think-show all` | Every step in the current run |
+| `/think-history` | Last 10 runs with reasoning, newest first |
+| `/think-history 2` | Latest step in the second newest run |
+| `/think-history 2 1` | Step 1 in that run |
+| `/think-history 2 all` | Every step in that run |
+
+Use either command at the goal prompt or while answering a clarification, continuation, approval or revision prompt. CLI history resets on exit. Saved run snapshots and API events still include the `thinking` field.
 
 ## External Skills
 

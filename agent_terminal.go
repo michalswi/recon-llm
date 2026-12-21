@@ -331,6 +331,8 @@ func handleAgentCLICommand(input string) bool {
 		fmt.Println(info("Thinking disabled."))
 	case "/think-show":
 		handleThinkShowCommand(input)
+	case "/think-history":
+		handleThinkHistoryCommand(input)
 	case "/usage":
 		printUsage(os.Stdout, terminalUsage)
 	default:
@@ -394,6 +396,7 @@ func runTerminalAgent(reader *bufio.Reader, request AgentRequest) error {
 	if err != nil {
 		return err
 	}
+	startTerminalThinking(request.Goal)
 	terminalUsage = runUsage{}
 	sess.usage = &terminalUsage
 	live := interactiveOutput(os.Stdout)
@@ -547,7 +550,6 @@ func newTerminalAgentSession(request AgentRequest) (*agentSession, error) {
 		skillCatalog:       skills,
 	}
 	sess.eventSink = printAgentEvent
-	resetTerminalThinking()
 	goalDescription := request.Goal
 	var attachmentNote strings.Builder
 	attachmentTextRemaining := maxAgentAttachmentText
@@ -875,7 +877,7 @@ func promptLineThink(reader *bufio.Reader, label string) (string, error) {
 			printUsage(os.Stdout, terminalUsage)
 			continue
 		}
-		if err != nil || !handleThinkShowCommand(line) {
+		if err != nil || (!handleThinkShowCommand(line) && !handleThinkHistoryCommand(line)) {
 			return line, err
 		}
 	}
