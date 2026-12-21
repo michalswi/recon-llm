@@ -19,7 +19,7 @@ A user submits an objective. The backend worker repeatedly asks the model for on
 - `nodeconfig.go`: optional `-config` YAML file (`name`, `description`, `config.{api_address,ollama_url,model,prompt,critic_prompt}`); strict decoding, built-in-or-file prompt resolution, and application of values only where no environment variable is set.
 - `criticprompt.go`, `prompts/_critic_agent.txt`, `prompts/_critic_master.txt`: the agent and master critic system prompts are embedded files. `criticSystemPrompt` appends optional operator criteria (`RECON_CRITIC_PROMPT`, `RECON_MASTER_CRITIC_PROMPT`, YAML `critic_prompt`) under an `ADDITIONAL ACCEPTANCE CRITERIA` heading; the built-in rules and JSON output contract are never replaced. Tests locate the critic call by the substring `independent critic` in the system message, so keep it in both files.
 - `comm.go`: command-name allowlist.
-- `help.go`: terminal help and system-prompt selection.
+- `help.go`: `/h` and `/help` use a temporary alternate screen in interactive agent and master terminals, with inline fallback. Also handles system-prompt selection.
 - `fileextract.go`: local document and packet-capture extraction utilities.
 - `procgroup_unix.go`/`procgroup_other.go`: background-job process-group start/kill, platform-specific.
 - `vars.go`: version, built-in prompt, environment configuration, and process state.

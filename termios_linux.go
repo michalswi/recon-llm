@@ -73,10 +73,10 @@ func platformEnableRawMode(fd int) (func() error, error) {
 	}, nil
 }
 
-func platformTerminalWidth(fd int) int {
+func platformTerminalSize(fd int) (int, int) {
 	var size linuxWinsize
 	if err := linuxIoctl(fd, linuxTIOCGWINSZ, unsafe.Pointer(&size)); err != nil || size.Columns == 0 {
-		return 80
+		return 80, 0
 	}
-	return int(size.Columns)
+	return int(size.Columns), int(size.Rows)
 }

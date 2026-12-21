@@ -198,6 +198,9 @@ func main() {
 		if strings.HasPrefix(strings.ToLower(line), "/agent") {
 			initialGoal := strings.TrimSpace(strings.TrimPrefix(line, strings.Fields(line)[0]))
 			request, err = readStructuredAgentRequest(reader, initialGoal)
+		} else if strings.EqualFold(line, "/h") || strings.EqualFold(line, "/help") {
+			showHelp(reader, agentHelp())
+			continue
 		} else if strings.HasPrefix(line, "/") {
 			if handleAgentCLICommand(line) {
 				continue
@@ -221,8 +224,6 @@ func main() {
 func handleAgentCLICommand(input string) bool {
 	parts := strings.Fields(input)
 	switch strings.ToLower(parts[0]) {
-	case "/h", "/help":
-		printHelp()
 	case "/dir":
 		workingDirectory, err := os.Getwd()
 		if err != nil {

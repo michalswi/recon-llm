@@ -134,7 +134,9 @@ At the iteration limit, choose continue [c] or stop [s]. Continuing, clarifying,
 
 Background `check_job`/`get_job` actions wait without extra model calls or iterations; cancellation and the segment deadline still apply. Jobs continue during user-decision pauses, have a separate 1-hour timeout, and are cleaned up when the run ends.
 
-Use `/h` for all controls. During a session, `/ollama` checks reachability, `/ollama-ps` lists loaded models, and `/ollama-ls` lists available models. Prompt and thinking-mode changes apply to subsequent runs.
+Use `/h` or `/help` to open a temporary help screen in agent or master mode. Scroll with the arrow keys or `j`/`k`, page forward with Space and back with `b`, then press `q` or Enter to return to your conversation. Piped input and redirected output keep help inline.
+
+During a session, `/ollama` checks reachability, `/ollama-ps` lists loaded models, and `/ollama-ls` lists available models. Prompt and thinking-mode changes apply to subsequent runs.
 
 ### Viewing reasoning
 

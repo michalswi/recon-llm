@@ -506,21 +506,22 @@ func printMasterNodes(ctx context.Context, nodes []*masterNode, out io.Writer) {
 	}
 }
 
-func printMasterHelp() {
-	fmt.Println(accent("Master commands:"))
-	fmt.Println("  <objective>        The orchestrator (this instance's Ollama model) splits it into subtasks,")
-	fmt.Println("                     dispatches them to nodes, reviews the results and merges one answer")
-	fmt.Println("  /broadcast GOAL    Send the same goal to every node, without an orchestrator model (shortcut: /b GOAL)")
-	fmt.Println("  /nodes             Check which nodes are reachable (and that the token is accepted)")
-	fmt.Println("  /attach PATH       Read a file (or a directory's files) and send its contents to nodes with each goal")
-	fmt.Println("  /attached          List attached files")
-	fmt.Println("  /detach [PATH|NAME] Remove one attached file, or all")
-	fmt.Println("  /verbose           Toggle full node activity: command output, plans, critic feedback")
-	fmt.Println("  /m                 Show the orchestrator model")
-	fmt.Println("  /h, /help          Show this help")
-	fmt.Println("  /q                 Exit; Ctrl+C cancels the active runs on all nodes")
-	fmt.Println("Each node runs its own worker, critic and limits. Every dispatch needs your approval")
-	fmt.Println("(or [a] for all of the current objective), and the merged answer is verified and approved by you.")
+func masterHelp() string {
+	return accent("Master commands:") + `
+  <objective>        The orchestrator (this instance's Ollama model) splits it into subtasks,
+                     dispatches them to nodes, reviews the results and merges one answer
+  /broadcast GOAL    Send the same goal to every node, without an orchestrator model (shortcut: /b GOAL)
+  /nodes             Check which nodes are reachable (and that the token is accepted)
+  /attach PATH       Read a file (or a directory's files) and send its contents to nodes with each goal
+  /attached          List attached files
+  /detach [PATH|NAME] Remove one attached file, or all
+  /verbose           Toggle full node activity: command output, plans, critic feedback
+  /m                 Show the orchestrator model
+  /h, /help          Show this help
+  /q                 Exit; Ctrl+C cancels the active runs on all nodes
+Each node runs its own worker, critic and limits. Every dispatch needs your approval
+(or [a] for all of the current objective), and the merged answer is verified and approved by you.
+`
 }
 
 func isLoopbackHost(host string) bool {
@@ -594,7 +595,7 @@ func runMaster(list string) error {
 		case "exit", "quit", "/q":
 			return nil
 		case "/h", "/help":
-			printMasterHelp()
+			showHelp(reader, masterHelp())
 			continue
 		case "/m":
 			fmt.Println(info("Model: " + modelName))
