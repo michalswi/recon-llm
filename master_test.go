@@ -49,6 +49,11 @@ func (f *fakeMasterNode) ServeHTTP(response http.ResponseWriter, request *http.R
 	f.calls = append(f.calls, request.Method+" "+request.URL.Path)
 	run := func() agentAPIRunResponse {
 		r := agentAPIRunResponse{ID: "run_1", Status: f.status, Iteration: 2}
+		if f.status == agentCompleted {
+			r.StartedAt = time.Unix(100, 0)
+			r.CompletedAt = r.StartedAt.Add(8200 * time.Millisecond)
+			r.Usage = &agentAPIUsage{TotalTokens: new(int64(1240)), TokensPerSecond: new(42.3)}
+		}
 		r.Events = []AgentEvent{{Sequence: 1, Kind: "action", Action: "run_command", Command: "ping \x1b[31m-c 5 host"}}
 		if f.status == agentWaitingApproval || f.status == agentCompleted {
 			r.FinalAnswer = f.answer
@@ -175,6 +180,19 @@ func TestMasterAggregatesNodesAndRelaysDecisions(t *testing.T) {
 	text := out.String()
 	if !approved.called("POST /api/agent/runs/run_1/approve") || !revised.called("POST /api/agent/runs/run_1/approve") {
 		t.Fatalf("both nodes should be approved: %v %v", approved.calls, revised.calls)
+	}
+	if strings.Count(text, "2 iterations | 1240 tokens | 42.30 tok/s | 8.2s") != 2 {
+		t.Fatalf("expected usage once per accepted node: %s", text)
+	}
+	before, summary, found := strings.Cut(text, "Summary:")
+	if !found || strings.Contains(before, "tok/s") || !strings.HasSuffix(summary, separatorLine()+"\n") {
+		t.Fatalf("unexpected broadcast summary layout: %s", text)
+	}
+	for i, answer := range []string{"answer A", "answer B (revised)"} {
+		want := answer + "\n" + nodes[i].label + " | 2 iterations | 1240 tokens | 42.30 tok/s | 8.2s\n" + separatorLine()
+		if !strings.Contains(summary, want) {
+			t.Fatalf("expected usage directly under %q: %s", answer, summary)
+		}
 	}
 	if revised.feedback != "use more detail" {
 		t.Fatalf("revision feedback not relayed: %q", revised.feedback)

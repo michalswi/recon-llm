@@ -12,12 +12,14 @@ A user submits an objective. The backend worker repeatedly asks the model for on
 
 - `runtime.go`: shared data types, Ollama client, Ollama reachability check, background jobs, statistics, and persistence helpers.
 - `agent_terminal.go`: terminal entry point, structured goal input, attachment paths, live event rendering, clarification, approval, revision, and cancellation.
+- `terminal_dashboard.go`: interactive status line, plan checklist, run summary, `/usage` and master progress table. Usage aggregates successful Ollama responses across segments under the session lock. Completed API runs can include `usage` (`totalTokens`, `partial`, `tokensPerSecond`) for the master's per-node approval summary. Persisted snapshots are unchanged. The status ticker stops before each input prompt. The master dashboard uses existing node responses without additional API requests.
 - `agent_api.go`: opt-in HTTP entry point for creating, inspecting, resuming, approving, and cancelling agent runs.
 - `agent_worker.go`: run/event model, limits, strict action parser, planning, context compaction, tool execution, critic verification, and cleanup.
 - `skills.go`: external skill discovery, YAML metadata validation, frozen per-run catalogs, activation limits, and shared worker/critic instruction context.
-- `nodeconfig.go`: optional `-config` YAML file (`name`, `description`, `config.{api_address,ollama_url,model,prompt}`); strict decoding, built-in-or-file prompt resolution, and application of values only where no environment variable is set.
+- `nodeconfig.go`: optional `-config` YAML file (`name`, `description`, `config.{api_address,ollama_url,model,prompt,critic_prompt}`); strict decoding, built-in-or-file prompt resolution, and application of values only where no environment variable is set.
+- `criticprompt.go`, `prompts/_critic_agent.txt`, `prompts/_critic_master.txt`: the agent and master critic system prompts are embedded files. `criticSystemPrompt` appends optional operator criteria (`RECON_CRITIC_PROMPT`, `RECON_MASTER_CRITIC_PROMPT`, YAML `critic_prompt`) under an `ADDITIONAL ACCEPTANCE CRITERIA` heading; the built-in rules and JSON output contract are never replaced. Tests locate the critic call by the substring `independent critic` in the system message, so keep it in both files.
 - `comm.go`: command-name allowlist.
-- `help.go`: terminal help and system-prompt selection.
+- `help.go`: `/h` and `/help` use a temporary alternate screen in interactive agent and master terminals, with inline fallback. Also handles system-prompt selection.
 - `fileextract.go`: local document and packet-capture extraction utilities.
 - `procgroup_unix.go`/`procgroup_other.go`: background-job process-group start/kill, platform-specific.
 - `vars.go`: version, built-in prompt, environment configuration, and process state.
@@ -44,13 +46,15 @@ A user submits an objective. The backend worker repeatedly asks the model for on
 | `RECON_API_ADDRESS` | unset | Run the HTTP API at this address instead of the terminal |
 | `RECON_API_RUN_RETENTION_MINUTES` | `30` | Minutes after a run reaches a terminal status (`completed`/`failed`/`cancelled`/`limit_reached`) before it is evicted from the in-memory API run registry; `0` disables eviction. The on-disk snapshot remains the audit record either way |
 | `RECON_API_TOKEN` | unset | When set, the API requires `Authorization: Bearer <token>` on every endpoint (constant-time comparison). In master mode the same variable is sent to every node |
+| `RECON_CRITIC_PROMPT` | unset | Operator acceptance criteria (built-in prompt name or file path, max 16 KiB) appended to the agent critic prompt; also `config.critic_prompt` in the `-config` YAML, where the environment variable wins |
+| `RECON_MASTER_CRITIC_PROMPT` | unset | Same for the master critic (`-master`) |
 
-`-config FILE` loads the settings `api_address`, `ollama_url`, `model` and `prompt` from YAML (see [README](README.md#yaml-config-file--config)). Precedence is flag, then environment variable, then YAML, then default; YAML only fills values whose environment variable is unset, and `-config` cannot be combined with `-master`. Config errors (unknown key, missing file, unresolvable prompt) exit with code 2.
+`-config FILE` loads the settings `api_address`, `ollama_url`, `model`, `prompt` and `critic_prompt` from YAML (see [README](README.md#yaml-config-file--config)). Precedence is flag, then environment variable, then YAML, then default; YAML only fills values whose environment variable is unset, and `-config` cannot be combined with `-master`. Config errors (unknown key, missing file, unresolvable prompt) exit with code 2.
 
 All Ollama requests go through a shared HTTP client (`ollamaHTTPClient` in [runtime.go](runtime.go)). If `OLLAMA_URL` uses plain HTTP to a non-loopback host, a startup warning is printed since prompts and responses would cross the network unencrypted and readable/alterable by a network attacker; use `https://` (optionally with `OLLAMA_CA_CERT`) or an encrypted tunnel instead.
 
 
-The application sends non-streaming chat requests. Agent calls set `format: "json"`; thinking is controlled with `/think-on` and `/think-off`. In the terminal, reasoning is shown as one collapsed line per step and expanded with `/think-show [N|all]` (`terminal_thinking.go`; in-memory, current run only); master mode has no think commands. A model response that is cut off mid-JSON (e.g. a long code answer hitting the model's own output limit) is detected and treated as a revision request asking for a shorter, complete answer, rather than spending one of the run's 3 consecutive-failure strikes.
+The application sends non-streaming chat requests. Agent calls set `format: "json"`; thinking is controlled with `/think-on` and `/think-off`. In the terminal, reasoning is shown as one collapsed line per step. `/think-show [N|all]` expands the current run; `/think-history [RUN [N|all]]` browses the last 10 runs with reasoning, newest first (`terminal_thinking.go`, in memory only). Master mode has no think commands. A model response that is cut off mid-JSON (e.g. a long code answer hitting the model's own output limit) is detected and treated as a revision request asking for a shorter, complete answer, rather than spending one of the run's 3 consecutive-failure strikes.
 
 ## Diagnostics
 
@@ -155,6 +159,30 @@ Install only trusted skills without secrets: active instructions are sent to Oll
 - Critic rejection and user feedback remain in revision context after event compaction.
 
 `check_job` and `get_job` wait for running jobs to finish, using their completion signal rather than repeated model polling. A check consumes one iteration, but the wait consumes no additional iterations or model calls. Already-finished jobs return immediately. Cancellation and the active segment deadline interrupt the wait. `list_jobs` remains an immediate overview; repeated calls still consume iterations. Background jobs have a separate 1-hour timeout and continue during user-decision pauses, including `waiting_continue`; ending the run cleans them up.
+
+### Automatic checks
+
+**Agent mode** (each model response passes these in order):
+
+1. **Strict parsing:** exactly one JSON action; unknown fields and trailing content are rejected. A response cut off mid-JSON asks for a shorter answer and does not count as a failure.
+2. **State and field scope:** the action must be valid in the run's current state and may carry only the fields that action allows.
+3. **Command validation:** a single physical line, a name on the allowlist, and `sh`/`xargs` invocations inspected. The allowlist is not a security boundary.
+4. **Write validation:** `write_file` needs an authorized writable root, size limits, no overwrite by default, and no symlink or non-regular destination.
+5. **Heuristic gates:** code goals need a fenced code block and command goals need a matching command observation, otherwise the candidate is blocked (`[agent-heuristic]` log lines).
+6. **Evidence:** completed plan steps must cite valid event references.
+7. **Failure and time limits:** three consecutive failures, the iteration budget, the 30-minute segment deadline, and model-request and command timeouts.
+8. **Critic:** a separate model call must approve the candidate; a rejection returns to the worker as revision feedback.
+9. **User approval:** accept, revise or stop.
+
+**Master (orchestrator) mode:**
+
+1. **Strict parsing:** one JSON action from the master's own action set.
+2. **Dispatch approval:** the user approves every dispatch to nodes.
+3. **Node requests:** bearer token, no redirects followed, warning for plain HTTP.
+4. **Node responses:** treated as untrusted data; control characters are stripped and text is truncated before the orchestrator sees it.
+5. **Node-side checks:** each node already ran the agent checks above, including its critic, before returning a candidate.
+6. **Master critic:** checks the merged answer against the node results and rejects unsupported claims and glossed-over failed or unreachable runs.
+7. **User approval:** the user approves the final answer.
 
 ## Command and Trust Boundary
 

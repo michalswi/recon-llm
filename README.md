@@ -60,6 +60,8 @@ At `[goal]:`, type `Please analyze this: `, paste the block, then press Enter on
 | `RECON_API_ADDRESS` | unset | Run the HTTP API at this address instead of the terminal |
 | `RECON_API_RUN_RETENTION_MINUTES` | `30` | Minutes to retain finished API runs in memory; `0` disables eviction |
 | `RECON_API_TOKEN` | unset | API: require `Authorization: Bearer <token>` on every request. Master mode (`-master`): token sent to every node |
+| `RECON_CRITIC_PROMPT` | unset | Extra acceptance criteria appended to the agent critic prompt: a built-in prompt name or a file path (max 16 KiB). See [Critic prompts](#critic-prompts) |
+| `RECON_MASTER_CRITIC_PROMPT` | unset | Same, for the master critic in `-master` mode |
 
 Plain HTTP to a non-loopback host triggers a startup warning: prompts and responses travel unencrypted. Use HTTPS (with `OLLAMA_CA_CERT` for a private CA) or an encrypted tunnel.
 
@@ -82,13 +84,36 @@ config:
 ```
 
 - `name` and `description` identify the node; recon only prints the name at startup.
-- Every key under `config` is optional: `api_address` (same as `-api-address`), `ollama_url` (`OLLAMA_URL`), `model` (`OLLAMA_MODEL`) and `prompt` (`SYSTEM_PROMPT`).
+- Every key under `config` is optional: `api_address` (same as `-api-address`), `ollama_url` (`OLLAMA_URL`), `model` (`OLLAMA_MODEL`), `prompt` (`SYSTEM_PROMPT`) and `critic_prompt` (`RECON_CRITIC_PROMPT`, see [Critic prompts](#critic-prompts)).
 - `prompt` is a built-in prompt name (`pentester` or `prompts/pentester.txt`) or a file path. A relative path is looked up next to the config file, then in the current directory. A prompt that cannot be found stops startup.
 - Precedence: command-line flag, then environment variable, then YAML, then default. Without `-config`, behavior is unchanged.
 - Unknown keys, a missing file, or more than one YAML document are errors (exit code 2). The file is limited to 64 KiB.
 - `-config` is for nodes and terminal mode; it cannot be combined with `-master`.
 
+### Critic prompts
+
+The critic that verifies every candidate answer uses a built-in prompt (`prompts/_critic_agent.txt` for agents, `prompts/_critic_master.txt` for the master - ochestrator). You can add your own acceptance criteria without replacing it:
+
+```sh
+RECON_CRITIC_PROMPT=./my_critic.txt ./recon -api-address 127.0.0.1:8080
+```
+
+```text
+# my_critic.txt
+Approve network findings only if each host, port and service is quoted from command output.
+Reject any CVE that was not confirmed by an observation.
+```
+
+- The text is appended to the built-in prompt as `ADDITIONAL ACCEPTANCE CRITERIA`. It adds to the built-in rules and can't change the required JSON output, so a mistake in it can't break the protocol.
+- Set it per node with `critic_prompt` in the YAML (relative paths resolve next to the config file) or with `RECON_CRITIC_PROMPT`, which wins over YAML. `RECON_MASTER_CRITIC_PROMPT` does the same for `-master`.
+- The value is a built-in prompt name or a file path, at most 16 KiB. A missing, empty or oversized file stops startup (exit code 2).
+- It is read once at startup. Code checks (command validation, evidence references, heuristic gates) still apply, and a stricter critic prompt is only as good as the critic model.
+
 ## Terminal Workflow
+
+On an interactive terminal, a live status line shows elapsed wall time, the current segment's iteration budget, reported tokens, active jobs, plan progress and model. The checklist refreshes when the plan changes: `[x]` completed, `[>]` first pending step, `[ ]` other pending steps. The worker can complete steps out of order. A summary card shows the final status, duration, lifetime iterations, tool calls, failures, revisions and generation speed.
+
+Use `/usage` at the goal prompt or while answering a clarification, continuation, approval or revision prompt. It shows the current or last run's successful model calls, input and output tokens, and generation speed by worker, critic and context compaction. `+` means a partial count; `n/a` means no measurement. Context shows the latest prompt count, relative to `OLLAMA_NUM_CTX` when configured, not cumulative token usage. Metrics stay in memory. Automatic dashboards are disabled for piped input, redirected output and `TERM=dumb`.
 
 Enter an objective to start a run. An existing absolute `.jpg`, `.jpeg`, `.png`, or `.webp` path in the objective is automatically attached for analysis by a vision-capable model.
 
@@ -109,9 +134,25 @@ At the iteration limit, choose continue [c] or stop [s]. Continuing, clarifying,
 
 Background `check_job`/`get_job` actions wait without extra model calls or iterations; cancellation and the segment deadline still apply. Jobs continue during user-decision pauses, have a separate 1-hour timeout, and are cleaned up when the run ends.
 
-Use `/h` for all controls. During a session, `/ollama` checks reachability, `/ollama-ps` lists loaded models, and `/ollama-ls` lists available models. Prompt and thinking-mode changes apply to subsequent runs.
+Use `/h` or `/help` to open a temporary help screen in agent or master mode. Scroll with the arrow keys or `j`/`k`, page forward with Space and back with `b`, then press `q` or Enter to return to your conversation. Piped input and redirected output keep help inline.
 
-With `/think-on`, the model's reasoning is not printed in full. Each step that has reasoning shows one dim line such as `▸ thinking #2 (840 chars) - /think-show 2 to expand`. Run `/think-show` (latest), `/think-show N` or `/think-show all` at the goal prompt, or at the clarification, continue and approval prompts, to expand it. Reasoning is kept in memory for the current terminal run only; the API and run snapshots still carry it in each event's `thinking` field.
+During a session, `/ollama` checks reachability, `/ollama-ps` lists loaded models, and `/ollama-ls` lists available models. Prompt and thinking-mode changes apply to subsequent runs.
+
+### Viewing reasoning
+
+Run `/think-on` before entering a goal. Each goal starts a **run**, which can have several numbered reasoning **steps**. Steps appear collapsed by default.
+
+| Command | What it shows |
+|---|---|
+| `/think-show` | Latest step in the current run |
+| `/think-show 2` | Step 2 in the current run |
+| `/think-show all` | Every step in the current run |
+| `/think-history` | Last 10 runs with reasoning, newest first |
+| `/think-history 2` | Latest step in the second newest run |
+| `/think-history 2 1` | Step 1 in that run |
+| `/think-history 2 all` | Every step in that run |
+
+Use either command at the goal prompt or while answering a clarification, continuation, approval or revision prompt. CLI history resets on exit. Saved run snapshots and API events still include the `thinking` field.
 
 ## External Skills
 
@@ -336,6 +377,16 @@ Other commands: `/attach`, `/attached` and `/detach` manage attached files (see 
 
 ### Watching what nodes do
 
+In `/broadcast` mode, usage appears directly below each accepted answer in the final summary, not between approval prompts. In orchestrator mode, it appears when the orchestrator accepts each node's answer:
+
+```text
+127.0.0.1:8088 | 2 iterations | 1240 tokens | 42.30 tok/s | 8.2s
+```
+
+Tokens include input and output across all worker, critic and compaction calls. Speed measures output generation only. Elapsed time includes waits for feedback and approval. `+` marks partial counts; `n/a` means the metric is unavailable, including on older nodes.
+
+In an interactive terminal, both orchestrated runs and `/broadcast` show a dimmed progress table. After the first table, only changed rows appear, without repeating the header. Each row shows status, segment iterations, completed plan steps, result indicator and last API request latency. The display uses existing requests only; it does not poll idle nodes or print answer contents in the table.
+
 By default the master prints each node's commands, failed commands (with the first line of the error), warnings and errors, so a stuck node shows its failing command instead of silence. `/verbose` toggles the full view: command output, plans, clarifications, critic feedback and rejected candidates. The toggle lasts for the master session and applies to both orchestrator runs and `/broadcast`.
 
 For the complete history, including model errors, read the node's own run: `curl -s http://<node>/api/agent/runs/<run-id>` (add the bearer token if set) or the snapshot `~/.recon/agent_runs/<run-id>.json` on the node host. Run IDs are printed when a run starts.
@@ -390,6 +441,30 @@ Explicit per-run skills and prompts from the master would need new request field
 - Background jobs scoped to their owning run and cancelled during cleanup
 - Native `list_directory` and `search_files` actions, without shell syntax
 - Native `write_file`, restricted to authorized roots, with atomic per-file writes and metadata-only evidence
+
+### Automatic Checks
+
+**Agent mode** (each model response passes these in order):
+
+1. **Strict parsing:** exactly one JSON action; unknown fields and trailing content are rejected. A response cut off mid-JSON asks for a shorter answer and does not count as a failure.
+2. **State and field scope:** the action must be valid in the run's current state and may carry only the fields that action allows.
+3. **Command validation:** a single physical line, a name on the allowlist, and `sh`/`xargs` invocations inspected. The allowlist is not a security boundary (see [Security](#security)).
+4. **Write validation:** `write_file` needs an authorized writable root, size limits, no overwrite by default, and no symlink or non-regular destination.
+5. **Heuristic gates:** code goals need a fenced code block and command goals need a matching command observation, otherwise the candidate is blocked (`[agent-heuristic]` log lines).
+6. **Evidence:** completed plan steps must cite valid event references.
+7. **Failure and time limits:** three consecutive failures, the iteration budget, the 30-minute segment deadline, and model-request and command timeouts.
+8. **Critic:** a separate model call must approve the candidate; a rejection returns to the worker as revision feedback.
+9. **User approval:** accept, revise or stop.
+
+**Master (orchestrator) mode:**
+
+1. **Strict parsing:** one JSON action from the master's own action set.
+2. **Dispatch approval:** the user approves every dispatch to nodes.
+3. **Node requests:** bearer token, no redirects followed, warning for plain HTTP.
+4. **Node responses:** treated as untrusted data; control characters are stripped and text is truncated before the orchestrator sees it.
+5. **Node-side checks:** each node already ran the agent checks above, including its critic, before returning a candidate.
+6. **Master critic:** checks the merged answer against the node results and rejects unsupported claims and glossed-over failed or unreachable runs.
+7. **User approval:** the user approves the final answer.
 
 Run snapshots are saved under `~/.recon/agent_runs/`. Attachments stay at their original paths; recon never copies or deletes them.
 

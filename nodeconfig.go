@@ -31,6 +31,9 @@ type NodeConfigBody struct {
 	// Prompt is a built-in base prompt name (with or without ".txt") or a
 	// file path; a relative path is resolved against the config file's directory.
 	Prompt string `yaml:"prompt"`
+	// CriticPrompt adds acceptance criteria to the built-in critic prompt; same
+	// forms as Prompt. It never replaces the built-in critic rules or JSON contract.
+	CriticPrompt string `yaml:"critic_prompt"`
 }
 
 func loadNodeConfig(path string) (*NodeConfig, error) {
@@ -62,6 +65,7 @@ func loadNodeConfig(path string) (*NodeConfig, error) {
 	cfg.Config.OllamaURL = strings.TrimSpace(cfg.Config.OllamaURL)
 	cfg.Config.Model = strings.TrimSpace(cfg.Config.Model)
 	cfg.Config.Prompt = strings.TrimSpace(cfg.Config.Prompt)
+	cfg.Config.CriticPrompt = strings.TrimSpace(cfg.Config.CriticPrompt)
 	return &cfg, nil
 }
 
@@ -81,6 +85,13 @@ func (c *NodeConfig) apply(configPath string) error {
 			return err
 		}
 		systemPrompt, systemPromptName = prompt, name
+	}
+	if c.Config.CriticPrompt != "" {
+		text, err := loadCriticExtra(c.Config.CriticPrompt, filepath.Dir(configPath))
+		if err != nil {
+			return fmt.Errorf("critic_prompt: %w", err)
+		}
+		agentCriticExtra = text
 	}
 	return nil
 }

@@ -7,16 +7,24 @@ import (
 	"sync"
 )
 
-// terminalThinking keeps the model reasoning of the current terminal run so it
-// can be expanded on demand with /think-show instead of flooding the console.
+const thinkingHistoryLimit = 10
+
+type thinkingRun struct {
+	goal    string
+	entries []string
+}
+
 var terminalThinking = struct {
 	sync.Mutex
-	entries []string
+	goal       string
+	hasCurrent bool
+	history    []thinkingRun
 }{}
 
-func resetTerminalThinking() {
+func startTerminalThinking(goal string) {
 	terminalThinking.Lock()
-	terminalThinking.entries = nil
+	terminalThinking.goal = fmt.Sprintf("%.80s", dashboardText(goal))
+	terminalThinking.hasCurrent = false
 	terminalThinking.Unlock()
 }
 
@@ -29,8 +37,15 @@ func recordTerminalThinking(thinking string) {
 		return
 	}
 	terminalThinking.Lock()
-	terminalThinking.entries = append(terminalThinking.entries, thinking)
-	number := len(terminalThinking.entries)
+	if !terminalThinking.hasCurrent {
+		history := terminalThinking.history
+		history = history[:min(len(history), thinkingHistoryLimit-1)]
+		terminalThinking.history = append([]thinkingRun{{goal: terminalThinking.goal}}, history...)
+		terminalThinking.hasCurrent = true
+	}
+	run := &terminalThinking.history[0]
+	run.entries = append(run.entries, thinking)
+	number := len(run.entries)
 	terminalThinking.Unlock()
 	fmt.Println(dimText(fmt.Sprintf("▸ thinking #%d (%d chars) - /think-show %d to expand", number, len([]rune(thinking)), number)))
 }
@@ -43,27 +58,63 @@ func handleThinkShowCommand(input string) bool {
 		return false
 	}
 	terminalThinking.Lock()
-	entries := append([]string(nil), terminalThinking.entries...)
+	var entries []string
+	if terminalThinking.hasCurrent {
+		entries = terminalThinking.history[0].entries
+	}
 	terminalThinking.Unlock()
-	if len(entries) == 0 {
+	showThinking(entries, parts[1:], "/think-show")
+	return true
+}
+
+func handleThinkHistoryCommand(input string) bool {
+	parts := strings.Fields(input)
+	if len(parts) == 0 || !strings.EqualFold(parts[0], "/think-history") {
+		return false
+	}
+	terminalThinking.Lock()
+	history := append([]thinkingRun(nil), terminalThinking.history...)
+	terminalThinking.Unlock()
+	if len(history) == 0 {
 		fmt.Println(info("No reasoning recorded. Enable it with /think-on before starting a run."))
 		return true
 	}
+	if len(parts) == 1 {
+		fmt.Println(accent("Thinking history (newest first):"))
+		for i, run := range history {
+			fmt.Printf("  %d. [%d steps] %s\n", i+1, len(run.entries), run.goal)
+		}
+		fmt.Println(info("Use /think-history RUN [N|all] to expand."))
+		return true
+	}
+	index, err := strconv.Atoi(parts[1])
+	if err != nil || index < 1 || index > len(history) || len(parts) > 3 {
+		fmt.Println(warn(fmt.Sprintf("Usage: /think-history RUN [N|all] (RUN 1-%d)", len(history))))
+		return true
+	}
+	showThinking(history[index-1].entries, parts[2:], fmt.Sprintf("/think-history %d", index))
+	return true
+}
+
+func showThinking(entries, args []string, command string) {
+	if len(entries) == 0 {
+		fmt.Println(info("No reasoning recorded. Enable it with /think-on before starting a run."))
+		return
+	}
 
 	first, last := len(entries), len(entries)
-	if len(parts) > 1 {
-		if strings.EqualFold(parts[1], "all") {
+	if len(args) > 0 {
+		if strings.EqualFold(args[0], "all") {
 			first = 1
-		} else if number, err := strconv.Atoi(parts[1]); err == nil && number >= 1 && number <= len(entries) {
+		} else if number, err := strconv.Atoi(args[0]); err == nil && number >= 1 && number <= len(entries) {
 			first, last = number, number
 		} else {
-			fmt.Println(warn(fmt.Sprintf("Usage: /think-show [N|all] (1-%d)", len(entries))))
-			return true
+			fmt.Println(warn(fmt.Sprintf("Usage: %s [N|all] (1-%d)", command, len(entries))))
+			return
 		}
 	}
 	for number := first; number <= last; number++ {
 		fmt.Println(accent(fmt.Sprintf("Thinking #%d:", number)))
 		fmt.Println(dimText(entries[number-1]))
 	}
-	return true
 }

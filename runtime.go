@@ -115,9 +115,10 @@ func ollamaChatOptions() *ChatOptions {
 }
 
 type ChatResponse struct {
-	Message      ChatMessage   `json:"message"`
-	EvalCount    *int64        `json:"eval_count,omitempty"`
-	EvalDuration time.Duration `json:"eval_duration,omitempty"`
+	PromptEvalCount *int64        `json:"prompt_eval_count,omitempty"`
+	Message         ChatMessage   `json:"message"`
+	EvalCount       *int64        `json:"eval_count,omitempty"`
+	EvalDuration    time.Duration `json:"eval_duration,omitempty"`
 }
 
 func (r ChatResponse) generationRate() (float64, bool) {
@@ -202,6 +203,7 @@ type agentSession struct {
 	AgentRun           *AgentRun `json:"agentRun,omitempty"`
 	agentCancel        context.CancelFunc
 	eventSink          func(AgentEvent)
+	usage              *runUsage
 	skillCatalog       []AgentSkill
 
 	// Persistence measurement only (never serialized — persistedAgentState does

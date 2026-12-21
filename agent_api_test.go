@@ -33,7 +33,8 @@ func TestAgentAPILifecycle(t *testing.T) {
 				content = `{"action":"answer","text":"plain text result"}`
 			}
 		}
-		_ = json.NewEncoder(response).Encode(ChatResponse{Message: ChatMessage{Role: "assistant", Content: content}})
+		_ = json.NewEncoder(response).Encode(ChatResponse{Message: ChatMessage{Role: "assistant", Content: content},
+			PromptEvalCount: new(int64(100)), EvalCount: new(int64(10)), EvalDuration: 2 * time.Second})
 	}))
 	defer ollama.Close()
 
@@ -70,6 +71,9 @@ func TestAgentAPILifecycle(t *testing.T) {
 	}
 	if completed.Status != agentCompleted || completed.FinalAnswer != "plain text result" {
 		t.Fatalf("unexpected completed run: status=%q answer=%q", completed.Status, completed.FinalAnswer)
+	}
+	if u := completed.Usage; u == nil || u.TotalTokens == nil || *u.TotalTokens != 330 || u.Partial || u.TokensPerSecond == nil || *u.TokensPerSecond != 5 {
+		t.Fatalf("expected usage across clarification, answer and critic: %+v", u)
 	}
 }
 

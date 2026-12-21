@@ -77,6 +77,7 @@ type modelCallMetric struct {
 }
 
 type AgentRun struct {
+	usageTotal          tokenCounts
 	ModelCalls          []modelCallMetric `json:"modelCalls,omitempty"`
 	ID                  string            `json:"id"`
 	SessionID           string            `json:"sessionId"`
@@ -224,6 +225,9 @@ func (s *agentSession) agentSnapshot() *AgentRun {
 		return nil
 	}
 	snapshot := *s.AgentRun
+	if s.usage != nil {
+		snapshot.usageTotal = s.usage.total
+	}
 	snapshot.Events = append([]AgentEvent(nil), s.AgentRun.Events...)
 	snapshot.ModelCalls = append([]modelCallMetric(nil), s.AgentRun.ModelCalls...)
 	snapshot.CandidateHistory = append([]string(nil), s.AgentRun.CandidateHistory...)
@@ -265,10 +269,13 @@ func agentRunContext(parent context.Context) (context.Context, context.CancelFun
 
 func (s *agentSession) callModel(ctx context.Context, origin string, messages []ChatMessage, forceJSON, think bool) (ChatMessage, error) {
 	response, err := callOllamaMessageWithRetry(ctx, origin, messages, forceJSON, think)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.usage != nil && err == nil {
+		s.usage.record(origin, response)
+	}
 	if rate, ok := response.generationRate(); ok {
-		s.mu.Lock()
 		s.AgentRun.ModelCalls = append(s.AgentRun.ModelCalls, modelCallMetric{Origin: origin, TokensPerSecond: rate})
-		s.mu.Unlock()
 	}
 	return response.Message, err
 }
@@ -836,7 +843,7 @@ func verifyAgentAnswer(ctx context.Context, sess *agentSession, candidate string
 		userContent += "\n\nWRITTEN FILE CONTENT (in-memory critic evidence; not persisted or exposed by the API):\n" + writtenFiles
 	}
 	messages := []ChatMessage{
-		{Role: "system", Content: "You are an independent critic. Verify the exact candidate agent-agent answer against the objective, expected output, constraints, completion criteria, plan, user feedback, and recorded events. Approve only if the candidate itself contains the complete requested deliverable. Never assume promised, described, or omitted content exists; a preamble without its claimed output is incomplete. Return exactly one JSON object: {\"approved\":true|false,\"feedback\":\"specific reason or empty\",\"evidenceEventIds\":[1,2]}. Cite only event IDs that directly support the answer. Knowledge-only answers may use an empty evidence list."},
+		{Role: "system", Content: criticSystemPrompt("_critic_agent.txt", agentCriticExtra)},
 		{Role: "user", Content: userContent, Images: agentImages(sess)},
 	}
 	response, err := sess.callModel(ctx, "agent-critic:"+run.ID, messages, true, false)

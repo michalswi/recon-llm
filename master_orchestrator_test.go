@@ -123,6 +123,9 @@ func TestOrchestratorDispatchesReviewsAndMerges(t *testing.T) {
 	if !a.called("POST /api/agent/runs/run_1/approve") || !b.called("POST /api/agent/runs/run_1/approve") {
 		t.Fatalf("both runs should be accepted: %v %v", a.calls, b.calls)
 	}
+	if strings.Count(out, "2 iterations | 1240 tokens | 42.30 tok/s | 8.2s") != 2 {
+		t.Fatalf("expected usage once per accepted run: %s", out)
+	}
 	if b.feedback != "more detail" {
 		t.Fatalf("revision feedback not relayed: %q", b.feedback)
 	}

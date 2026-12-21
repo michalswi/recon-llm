@@ -13,8 +13,9 @@ import (
 	"text/tabwriter"
 )
 
-func printHelp() {
-	fmt.Println(accent("Agent commands:"))
+func agentHelp() string {
+	var text strings.Builder
+	fmt.Fprintln(&text, accent("Agent commands:"))
 	commands := [][2]string{
 		{"<objective>", "Type a task to start immediately, without a form"},
 		{"/agent [GOAL]", "Start a guided task form; GOAL is optional (see examples below)"},
@@ -39,23 +40,104 @@ func printHelp() {
 		{"/think-on", "Enable model reasoning"},
 		{"/think-off", "Disable model reasoning"},
 		{"/think-show [N|all]", "Expand collapsed reasoning of the current run (latest by default)"},
+		{"/think-history [RUN [N|all]]", "Browse the last 10 runs with reasoning, newest first"},
+		{"/usage", "Show token counts, context and generation speed for the current or last run"},
 	}
-	writer := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	writer := tabwriter.NewWriter(&text, 0, 0, 2, ' ', 0)
 	for _, command := range commands {
 		fmt.Fprintf(writer, "  %s\t%s\n", command[0], command[1])
 	}
 	writer.Flush()
-	fmt.Println(accent("\nStarting a task:"))
-	fmt.Println("  Explain DNS         Start immediately with this goal.")
-	fmt.Println("  /agent              Ask for the goal, then optional details.")
-	fmt.Println("  /agent Explain DNS  Use this goal, then ask for optional details.")
-	fmt.Println("  [GOAL] means optional text; do not type the brackets.")
-	fmt.Println("  The form asks for expected output, constraints, completion criteria,")
-	fmt.Println("  an attachment, a folder where recon may write files, and skills.")
-	fmt.Println("  Press Enter to skip any optional field. Both ways use the same agent.")
-	fmt.Println()
-	fmt.Println(accent("Agent tool allowlist:"))
-	fmt.Printf("  [%s]\n", strings.Join(allowedCommandsList(), ", "))
+	fmt.Fprintln(&text, "\n"+accent("Starting a task:"))
+	text.WriteString(`  Explain DNS         Start immediately with this goal.
+  /agent              Ask for the goal, then optional details.
+  /agent Explain DNS  Use this goal, then ask for optional details.
+  [GOAL] means optional text; do not type the brackets.
+  The form asks for expected output, constraints, completion criteria,
+  an attachment, a folder where recon may write files, and skills.
+  Press Enter to skip any optional field. Both ways use the same agent.
+
+`)
+	fmt.Fprintln(&text, accent("Agent tool allowlist:"))
+	fmt.Fprintf(&text, "  [%s]\n", strings.Join(allowedCommandsList(), ", "))
+	return text.String()
+}
+
+func showHelp(reader *bufio.Reader, text string) {
+	width, height := platformTerminalSize(int(os.Stdout.Fd()))
+	if !interactiveOutput(os.Stdout) || width < 24 || height < 3 {
+		fmt.Print(text)
+		return
+	}
+	restore, err := platformEnableRawMode(int(os.Stdin.Fd()))
+	if err != nil {
+		fmt.Print(text)
+		return
+	}
+	err = pageHelp(reader, os.Stdout, text, width, height)
+	if restoreErr := restore(); restoreErr != nil {
+		fmt.Fprintln(os.Stderr, warn("Restoring terminal:"), restoreErr)
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		fmt.Fprintln(os.Stderr, warn("Reading help input:"), err)
+	}
+}
+
+func pageHelp(reader *bufio.Reader, out io.Writer, text string, width, height int) error {
+	var lines []string
+	for _, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+		// Only the short section headings are styled. The command rows are ASCII.
+		for visibleTerminalWidth(line) >= width {
+			cut := strings.LastIndexByte(line[:width], ' ')
+			if cut < width/2 {
+				cut = width - 1
+			}
+			lines = append(lines, line[:cut])
+			line = strings.TrimLeft(line[cut:], " ")
+		}
+		lines = append(lines, line)
+	}
+	fmt.Fprint(out, "\x1b[?1049h")
+	defer fmt.Fprint(out, "\x1b[?1049l")
+	top, rows := 0, height-1
+	for {
+		top = min(max(0, top), max(0, len(lines)-rows))
+		end := min(top+rows, len(lines))
+		footer := fmt.Sprintf("q close | j/k scroll | Space/b page | %d-%d/%d", top+1, end, len(lines))
+		fmt.Fprintf(out, "\x1b[2J\x1b[H%s\x1b[%d;1H\x1b[7m%.*s\x1b[0m", strings.Join(lines[top:end], "\r\n"), height, width-1, footer)
+		key, err := reader.ReadByte()
+		if err != nil {
+			return err
+		}
+		switch key {
+		case 'q', 'Q', '\r', '\n', 3, 4:
+			return nil
+		case ' ', 'f':
+			top += rows
+		case 'b':
+			top -= rows
+		case 'j':
+			top++
+		case 'k':
+			top--
+		case 27:
+			if prefix, err := reader.ReadByte(); err != nil {
+				return err
+			} else if prefix != '[' && prefix != 'O' {
+				return nil
+			}
+			direction, err := reader.ReadByte()
+			if err != nil {
+				return err
+			}
+			switch direction {
+			case 'A':
+				top--
+			case 'B':
+				top++
+			}
+		}
+	}
 }
 
 func printSystemPrompt() {

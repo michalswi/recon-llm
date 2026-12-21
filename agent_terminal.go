@@ -108,6 +108,11 @@ func main() {
 		}
 	}
 
+	if err := loadCriticPromptsFromEnv(); err != nil {
+		fmt.Println(warn("Config failed:"), err)
+		os.Exit(2)
+	}
+
 	if strings.TrimSpace(*masterFlag) != "" {
 		if strings.TrimSpace(*apiAddressFlag) != "" {
 			fmt.Println(warn("-master cannot be combined with -api-address (or RECON_API_ADDRESS)."))
@@ -193,6 +198,9 @@ func main() {
 		if strings.HasPrefix(strings.ToLower(line), "/agent") {
 			initialGoal := strings.TrimSpace(strings.TrimPrefix(line, strings.Fields(line)[0]))
 			request, err = readStructuredAgentRequest(reader, initialGoal)
+		} else if strings.EqualFold(line, "/h") || strings.EqualFold(line, "/help") {
+			showHelp(reader, agentHelp())
+			continue
 		} else if strings.HasPrefix(line, "/") {
 			if handleAgentCLICommand(line) {
 				continue
@@ -216,8 +224,6 @@ func main() {
 func handleAgentCLICommand(input string) bool {
 	parts := strings.Fields(input)
 	switch strings.ToLower(parts[0]) {
-	case "/h", "/help":
-		printHelp()
 	case "/dir":
 		workingDirectory, err := os.Getwd()
 		if err != nil {
@@ -326,6 +332,10 @@ func handleAgentCLICommand(input string) bool {
 		fmt.Println(info("Thinking disabled."))
 	case "/think-show":
 		handleThinkShowCommand(input)
+	case "/think-history":
+		handleThinkHistoryCommand(input)
+	case "/usage":
+		printUsage(os.Stdout, terminalUsage)
 	default:
 		return false
 	}
@@ -387,6 +397,13 @@ func runTerminalAgent(reader *bufio.Reader, request AgentRequest) error {
 	if err != nil {
 		return err
 	}
+	startTerminalThinking(request.Goal)
+	terminalUsage = runUsage{}
+	sess.usage = &terminalUsage
+	live := interactiveOutput(os.Stdout)
+	if live {
+		defer func() { printRunCard(os.Stdout, sess.agentSnapshot(), terminalUsage) }()
+	}
 
 	signalContext, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stopSignals()
@@ -402,7 +419,11 @@ func runTerminalAgent(reader *bufio.Reader, request AgentRequest) error {
 			sess.mu.Lock()
 			sess.agentCancel = cancel
 			sess.mu.Unlock()
-			runAgent(runContext, sess)
+			if live {
+				runWithStatus(runContext, sess)
+			} else {
+				runAgent(runContext, sess)
+			}
 			cancel()
 			if signalContext.Err() != nil {
 				if current := sess.agentSnapshot(); current != nil && current.Status == agentRunning {
@@ -456,7 +477,7 @@ func runTerminalAgent(reader *bufio.Reader, request AgentRequest) error {
 				fmt.Println(success("Agent result accepted."))
 				return nil
 			case "r", "revise":
-				feedback, err := promptLine(reader, "Revision feedback: ")
+				feedback, err := promptLineThink(reader, "Revision feedback: ")
 				if err != nil {
 					return err
 				}
@@ -530,7 +551,6 @@ func newTerminalAgentSession(request AgentRequest) (*agentSession, error) {
 		skillCatalog:       skills,
 	}
 	sess.eventSink = printAgentEvent
-	resetTerminalThinking()
 	goalDescription := request.Goal
 	var attachmentNote strings.Builder
 	attachmentTextRemaining := maxAgentAttachmentText
@@ -850,11 +870,15 @@ func promptLine(reader *bufio.Reader, label string) (string, error) {
 	return strings.TrimSpace(line), nil
 }
 
-// promptLineThink is promptLine that also answers /think-show while a run waits for the user.
+// promptLineThink handles inspection commands without submitting them as feedback.
 func promptLineThink(reader *bufio.Reader, label string) (string, error) {
 	for {
 		line, err := promptLine(reader, label)
-		if err != nil || !handleThinkShowCommand(line) {
+		if err == nil && strings.EqualFold(line, "/usage") {
+			printUsage(os.Stdout, terminalUsage)
+			continue
+		}
+		if err != nil || (!handleThinkShowCommand(line) && !handleThinkHistoryCommand(line)) {
 			return line, err
 		}
 	}

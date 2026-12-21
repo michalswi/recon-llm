@@ -383,6 +383,11 @@ func moveEditorCursor(output io.Writer, contentWidth, terminalWidth int, current
 	*currentRow = targetRow
 }
 
+func platformTerminalWidth(fd int) int {
+	width, _ := platformTerminalSize(fd)
+	return width
+}
+
 func visibleTerminalWidth(text string) int {
 	width := 0
 	for index := 0; index < len(text); {

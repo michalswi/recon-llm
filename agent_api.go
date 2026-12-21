@@ -29,7 +29,14 @@ type apiAgentRun struct {
 	running bool
 }
 
+type agentAPIUsage struct {
+	TotalTokens     *int64   `json:"totalTokens,omitempty"`
+	Partial         bool     `json:"partial,omitempty"`
+	TokensPerSecond *float64 `json:"tokensPerSecond,omitempty"`
+}
+
 type agentAPIRunResponse struct {
+	Usage      *agentAPIUsage    `json:"usage,omitempty"`
 	ModelCalls []modelCallMetric `json:"modelCalls,omitempty"`
 	ID         string            `json:"id"`
 	// SessionID names the persisted snapshot at ~/.recon/agent_runs/<sessionId>.json.
@@ -184,6 +191,7 @@ func (api *agentAPI) handleRuns(response http.ResponseWriter, request *http.Requ
 		writeAgentAPIError(response, http.StatusBadRequest, err.Error())
 		return
 	}
+	session.usage = &runUsage{}
 	session.eventSink = func(event AgentEvent) {
 		if event.Kind == "warning" {
 			fmt.Fprintf(os.Stderr, "[AGENT] session=%s warning: %s\n", session.ID, event.Text)
@@ -347,7 +355,15 @@ func (entry *apiAgentRun) start() {
 }
 
 func newAgentAPIRunResponse(run *AgentRun) agentAPIRunResponse {
+	var usage *agentAPIUsage
+	if c := run.usageTotal; run.Status == agentCompleted && c.inputs+c.outputs > 0 {
+		usage = &agentAPIUsage{TotalTokens: new(c.in + c.out), Partial: c.inputs+c.outputs < 2*c.calls}
+		if c.duration > 0 {
+			usage.TokensPerSecond = new(float64(c.measured) / c.duration.Seconds())
+		}
+	}
 	return agentAPIRunResponse{
+		Usage:               usage,
 		ID:                  run.ID,
 		SessionID:           run.SessionID,
 		GoalSpec:            run.GoalSpec,
