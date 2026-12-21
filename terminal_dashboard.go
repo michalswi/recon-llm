@@ -259,10 +259,16 @@ func showMasterDashboard(out io.Writer, nodes []*masterNode) {
 }
 
 func printMasterDashboard(out io.Writer, nodes []*masterNode) {
-	var table strings.Builder
-	w := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "Node\tStatus\tIter\tPlan\tResult\tLatency")
-	changed := false
+	width := 16
+	for _, node := range nodes {
+		width = max(width, min(32, len([]rune(dashboardText(node.label)))))
+	}
+	format := func(label, status, iter, plan, result string) string {
+		return fmt.Sprintf("  %-*.32s  %-16.20s  %7s  %5s  %-14.14s", width, label, status, iter, plan, result)
+	}
+	if len(nodes) > 0 && nodes[0].lastDashboard == "" {
+		fmt.Fprintln(out, dimText(format("Node", "Status", "Iter", "Plan", "Result")+"  Latency"))
+	}
 	for _, node := range nodes {
 		run := node.run
 		iter := fmt.Sprint(run.Iteration)
@@ -278,15 +284,13 @@ func printMasterDashboard(out io.Writer, nodes []*masterNode) {
 		case len(run.Events) > 0:
 			result = dashboardText(run.Events[len(run.Events)-1].Kind)
 		}
-		row := fmt.Sprintf("%.32s\t%.20s\t%s\t%s\t%.14s", dashboardText(node.label), dashboardText(string(node.status)), iter, planProgress(run.Plan), result)
-		if row != node.lastDashboard {
-			node.lastDashboard = row
-			changed = true
+		status, plan := dashboardText(string(node.status)), planProgress(run.Plan)
+		progress := strings.Join([]string{status, iter, plan, result}, "\t")
+		if progress == node.lastDashboard {
+			continue
 		}
-		fmt.Fprintf(w, "%s\t%s\n", row, node.latency.Round(time.Millisecond))
-	}
-	if changed {
-		w.Flush()
-		fmt.Fprint(out, table.String())
+		node.lastDashboard = progress
+		row := format(dashboardText(node.label), status, iter, plan, result)
+		fmt.Fprintln(out, dimText(fmt.Sprintf("%s  %7s", row, node.latency.Round(time.Millisecond))))
 	}
 }

@@ -77,11 +77,17 @@ func TestMasterDashboardRefresh(t *testing.T) {
 	node := &masterNode{label: "n1", status: agentRunning, latency: 23 * time.Millisecond, run: agentAPIRunResponse{
 		SegmentIteration: 2, MaxIterations: 5, Events: []AgentEvent{{Kind: "plan\n\x1b\tupdate"}},
 	}}
-	nodes := []*masterNode{node}
+	nodes := []*masterNode{node, {label: "n2", status: agentCompleted}}
 	var out strings.Builder
 	printMasterDashboard(&out, nodes)
-	if strings.Contains(out.String(), "\x1b") || !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "n1 running 2/5 - plan update 23ms") {
+	initial := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+	if len(initial) != 3 || !strings.Contains(initial[2], "n2") || !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "n1 running 2/5 - plan update 23ms") {
 		t.Fatalf("dashboard: %q", out.String())
+	}
+	for _, line := range initial {
+		if !strings.HasPrefix(line, "\x1b[2m") || !strings.HasSuffix(line, "\x1b[0m") || strings.Count(line, "\x1b") != 2 {
+			t.Fatalf("expected only dim styling: %q", line)
+		}
 	}
 	out.Reset()
 	node.latency = 35 * time.Millisecond
@@ -89,9 +95,18 @@ func TestMasterDashboardRefresh(t *testing.T) {
 	if out.Len() != 0 {
 		t.Error("unchanged poll duplicated the dashboard")
 	}
+	nodes = append(nodes, &masterNode{label: "r3@127.0.0.1:8088", status: agentRunning})
+	printMasterDashboard(&out, nodes)
+	if strings.Count(out.String(), "\n") != 1 || !strings.Contains(out.String(), "r3@") {
+		t.Fatalf("new dispatch repeated existing rows: %q", out.String())
+	}
+	out.Reset()
 	node.status = agentWaitingApproval
 	node.run.FinalAnswer = "private result"
 	printMasterDashboard(&out, nodes)
+	if strings.Count(out.String(), "\n") != 1 || strings.Contains(out.String(), "n2") || strings.Index(out.String(), "2/5")-strings.Index(out.String(), "waiting_approval") != strings.Index(initial[1], "2/5")-strings.Index(initial[1], "running") {
+		t.Fatalf("expected one aligned update: %q", out.String())
+	}
 	if !strings.Contains(out.String(), "waiting_approval") || !strings.Contains(out.String(), "answer") || strings.Contains(out.String(), "private") {
 		t.Fatalf("dashboard: %q", out.String())
 	}
