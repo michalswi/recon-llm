@@ -113,6 +113,8 @@ type AgentRun struct {
 	ActiveSkills        []AgentSkill      `json:"activeSkills,omitempty"`
 	ManualSkills        bool              `json:"manualSkills,omitempty"`
 	SkillsDisabled      bool              `json:"skillsDisabled,omitempty"`
+	// Orchestration is set only for runs dispatched by a master orchestrator.
+	Orchestration *AgentOrchestration `json:"orchestration,omitempty"`
 }
 
 type AgentPlanStep struct {
@@ -295,11 +297,7 @@ func runAgent(ctx context.Context, sess *agentSession) {
 		}
 		select {
 		case <-ctx.Done():
-			status := agentCancelled
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				status = agentLimitReached
-			}
-			finishAgent(sess, status, "", ctx.Err().Error())
+			stopAgentOnContext(sess, ctx.Err())
 			return
 		default:
 		}
@@ -473,7 +471,7 @@ func agentMessages(sess *agentSession) ([]ChatMessage, error) {
 	if run.ContextSummary != "" {
 		messages = append(messages, ChatMessage{Role: "user", Content: "Earlier run summary:\n" + run.ContextSummary})
 	}
-	for _, event := range selectAgentContextEvents(run.Events, run.CompactedThrough, agentContextTokens) {
+	for _, event := range selectAgentContextEvents(run.Events, run.CompactedThrough, run.contextTokens()) {
 		switch event.Kind {
 		case "action", "invalid_action":
 			if event.Kind == "invalid_action" {
@@ -740,32 +738,55 @@ func compactAgentContext(ctx context.Context, sess *agentSession) {
 		pending = append(pending, event)
 		totalTokens += estimateAgentTokens(agentEventText(event))
 	}
-	if len(pending) < 2 || totalTokens <= agentContextTokens {
+	if len(pending) < 2 || totalTokens <= run.contextTokens() {
 		return
 	}
-	keep := selectAgentContextEvents(pending, 0, agentContextTokens/2)
+	keep := selectAgentContextEvents(pending, 0, run.contextTokens()/2)
 	compactCount := len(pending) - len(keep)
 	if compactCount <= 0 {
 		return
 	}
-	toCompact := pending[:compactCount]
-	summaryInput := truncateAgentText(agentEventHistory(toCompact))
+	// The summarizer takes a bounded input. A large orchestrated context budget
+	// can exceed it, so it is summarized in chunks and nothing is cut off.
+	remaining := pending[:compactCount]
+	summary := run.ContextSummary
+	for len(remaining) > 0 {
+		count := len(remaining)
+		if run.Orchestration != nil {
+			size := 0
+			for i := range remaining {
+				size += len(agentEventHistory(remaining[i : i+1]))
+				if i > 0 && size > agentMaxObservation {
+					count = i
+					break
+				}
+			}
+		}
+		toCompact := remaining[:count]
+		remaining = remaining[count:]
+		summary = summarizeAgentEvents(ctx, sess, run.ID, summary, toCompact)
+		sess.mu.Lock()
+		if sess.AgentRun != nil && sess.AgentRun.ID == run.ID {
+			sess.AgentRun.ContextSummary = summary
+			sess.AgentRun.CompactedThrough = toCompact[len(toCompact)-1].Sequence
+			sess.AgentRun.UpdatedAt = time.Now().UTC()
+		}
+		sess.mu.Unlock()
+	}
+}
+
+func summarizeAgentEvents(ctx context.Context, sess *agentSession, runID, previous string, events []AgentEvent) string {
+	summaryInput := truncateAgentText(agentEventHistory(events))
 	summaryMessages := []ChatMessage{
 		{Role: "system", Content: fmt.Sprintf("Summarize agent-agent history in at most %d tokens. Preserve verified facts, failed approaches, unresolved questions, user constraints, and job IDs. Do not invent information.", agentSummaryTokens)},
-		{Role: "user", Content: "Existing summary:\n" + emptyAgentValue(run.ContextSummary) + "\n\nEvents to compact:\n" + summaryInput},
+		{Role: "user", Content: "Existing summary:\n" + emptyAgentValue(previous) + "\n\nEvents to compact:\n" + summaryInput},
 	}
-	response, err := sess.callModel(ctx, "agent-summary:"+run.ID, summaryMessages, false, false)
+	response, err := sess.callModel(ctx, "agent-summary:"+runID, summaryMessages, false, false)
 	summary := strings.TrimSpace(response.Content)
 	if err != nil || summary == "" {
-		summary = mergeAgentSummaryFallback(run.ContextSummary, summaryInput)
+		summary = mergeAgentSummaryFallback(previous, summaryInput)
 	}
-	sess.mu.Lock()
-	if sess.AgentRun != nil && sess.AgentRun.ID == run.ID {
-		sess.AgentRun.ContextSummary = summary
-		sess.AgentRun.CompactedThrough = toCompact[len(toCompact)-1].Sequence
-		sess.AgentRun.UpdatedAt = time.Now().UTC()
-	}
-	sess.mu.Unlock()
+	return summary
 }
 
 // mergeAgentSummaryFallback combines a prior context summary with newly compacted
@@ -827,7 +848,7 @@ func verifyAgentAnswer(ctx context.Context, sess *agentSession, candidate string
 	if run == nil {
 		return AgentVerification{}, errors.New("agent run not found")
 	}
-	windowed := selectAgentContextEvents(run.Events, run.CompactedThrough, agentContextTokens)
+	windowed := selectAgentContextEvents(run.Events, run.CompactedThrough, run.contextTokens())
 	evidence := agentCriticEvidence(windowed)
 	evidence = append(evidence, agentEvidenceLedger(run, windowed)...)
 	evidenceJSON, _ := json.Marshal(evidence)
@@ -1412,7 +1433,7 @@ func executeAgentAction(ctx context.Context, sess *agentSession, action ToolResp
 			sess.appendAgentEvent(AgentEvent{Kind: "error", Action: action.Action, Text: "agent run not found"})
 			return true
 		}
-		job, err := executeBackgroundCommand(sess.ID, run.ID, action.Command)
+		job, err := executeBackgroundCommand(sess.ID, run.ID, action.Command, max(time.Hour, run.segmentTimeout()))
 		if err != nil {
 			sess.appendAgentEvent(AgentEvent{Kind: "error", Action: action.Action, Text: err.Error()})
 			return true
@@ -1445,11 +1466,7 @@ func executeAgentAction(ctx context.Context, sess *agentSession, action ToolResp
 			sess.appendAgentEvent(AgentEvent{Kind: "status", Action: action.Action, Text: fmt.Sprintf("Waiting for job %s; cancellation and the run deadline remain active.", job.ID)})
 			select {
 			case <-ctx.Done():
-				status := agentCancelled
-				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-					status = agentLimitReached
-				}
-				finishAgent(sess, status, "", ctx.Err().Error())
+				stopAgentOnContext(sess, ctx.Err())
 				return false
 			case <-job.Done:
 			}

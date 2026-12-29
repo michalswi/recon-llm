@@ -327,6 +327,29 @@ func TestCallOllamaMessageWithRetryExhaustsAttemptsOnPersistentFailure(t *testin
 	}
 }
 
+func TestPersistIsSafeWhenCalledConcurrently(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	sess := &agentSession{ID: "concurrent", AgentRun: &AgentRun{ID: "run"}}
+	errs := make(chan error, 200)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 25 {
+				errs <- sess.persist()
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestCallOllamaMessageWithRetryStopsAfterCancellation(t *testing.T) {
 	withFastRetryBackoff(t, 200*time.Millisecond)
 	var calls int32

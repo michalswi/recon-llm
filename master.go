@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	maxMasterNodes        = 32
+	maxMasterNodes        = 128
 	maxMasterResponseSize = 8 << 20
 	masterMaxFailures     = 3
 
@@ -151,13 +151,22 @@ func (n *masterNode) call(ctx context.Context, method, path string, in, out any)
 		if json.Unmarshal(data, &failure) == nil && failure.Error != "" {
 			message += ": " + failure.Error
 		}
-		return errors.New(sanitizeRemoteText(message))
+		return &nodeHTTPError{code: response.StatusCode, message: sanitizeRemoteText(message)}
 	}
 	if out == nil {
 		return nil
 	}
 	return json.Unmarshal(data, out)
 }
+
+// nodeHTTPError is a non-2xx node response, so callers can tell a rejected
+// request from a transient failure.
+type nodeHTTPError struct {
+	code    int
+	message string
+}
+
+func (e *nodeHTTPError) Error() string { return e.message }
 
 func (n *masterNode) health(ctx context.Context) error {
 	return n.call(ctx, http.MethodGet, "/api/health", nil, nil)
@@ -243,7 +252,7 @@ func (n *masterNode) printNewEvents(out io.Writer) {
 			case masterVerbose && text != "":
 				fmt.Fprintln(out, outputLabel(), tag+event.Action)
 				fmt.Fprintln(out, truncateMasterText(strings.TrimSpace(sanitizeRemoteText(text)), masterOutputDisplayLimit))
-			case !event.Success && text != "":
+			case !event.Success && text != "" && event.Action != "restart":
 				fmt.Fprintln(out, warn(tag+event.Action+" failed:"), truncateMasterText(masterFirstLine(text), 300))
 			}
 		case "plan":
@@ -522,11 +531,16 @@ func masterHelp() string {
   /attached          List attached files
   /detach [PATH|NAME] Remove one attached file, or all
   /verbose           Toggle full node activity: command output, plans, critic feedback
+  /runs              List saved orchestrations
+  /status [ID]       Show task and run progress (latest orchestration by default)
+  /resume [ID]       Resume an interrupted orchestration (latest interrupted by default)
   /m                 Show the orchestrator model
   /h, /help          Show this help
   /q                 Exit; Ctrl+C cancels the active runs on all nodes
 Each node runs its own worker, critic and limits. Every dispatch needs your approval
 (or [a] for all of the current objective), and the merged answer is verified and approved by you.
+Long-running flags: -unattended (auto-approve dispatches), -output-dir, -run-timeout,
+-node-wait, -max-runs, -parallel, -per-node, -task-retries, -context-tokens, -max-steps.
 `
 }
 
@@ -609,6 +623,9 @@ func runMaster(list string) error {
 		case "/attached":
 			handleMasterAttachCommand(line)
 			continue
+		case "/runs":
+			handleMasterHistoryCommand(line)
+			continue
 		case "/verbose":
 			masterVerbose = !masterVerbose
 			if masterVerbose {
@@ -628,10 +645,19 @@ func runMaster(list string) error {
 			case "/attach", "/detach", "/deattach":
 				handleMasterAttachCommand(line)
 				continue
+			case "/status":
+				handleMasterHistoryCommand(line)
+				continue
 			}
 		}
 		broadcast := false
-		if fields := strings.Fields(line); strings.EqualFold(fields[0], "/broadcast") || strings.EqualFold(fields[0], "/b") {
+		var resume *orchestrationState
+		if fields := strings.Fields(line); strings.EqualFold(fields[0], "/resume") {
+			if resume, err = findResumableOrchestration(fields[1:]); err != nil {
+				fmt.Println(warn("Resume failed:"), err)
+				continue
+			}
+		} else if strings.EqualFold(fields[0], "/broadcast") || strings.EqualFold(fields[0], "/b") {
 			line = strings.TrimSpace(line[len(fields[0]):])
 			if line == "" {
 				fmt.Println(warn("Usage: /broadcast GOAL or /b GOAL"))
@@ -665,6 +691,8 @@ func runMaster(list string) error {
 				}
 			}
 			err = runMasterRequest(signalContext, reader, nodes, request, os.Stdout)
+		} else if resume != nil {
+			err = resumeMasterOrchestration(signalContext, reader, nodes, resume, os.Stdout)
 		} else {
 			err = orchestrateMaster(signalContext, reader, nodes, line, os.Stdout)
 		}

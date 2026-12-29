@@ -25,7 +25,10 @@ A user submits an objective. The backend worker repeatedly asks the model for on
 - `vars.go`: version, built-in prompt, environment configuration, and process state.
 - `master.go`: opt-in `-master` mode: node client for the recon API, `/broadcast` fan-out with per-node approval, terminal loop, and bearer-token/redirect/output-sanitizing safeguards.
 - `master_attach.go`: master-side `/attach`, `/attached` and `/detach`; files are read on the master and sent as text in the API's `fileContents` field under recon's inline limits (64 KiB for a single file, 1 KiB per directory file, 64 KiB per goal).
-- `master_orchestrator.go` and `prompts/_master.txt`: the master's LLM orchestrator (strict actions `list_nodes`, `dispatch_run`, `check_run`, `respond_run`, `request_clarification`, `answer`), its run registry, master critic, user dispatch approval, and cleanup.
+- `master_orchestrator.go` and `prompts/_master.txt`: the master's LLM orchestrator (strict actions `list_nodes`, `create_tasks`, `run_tasks`, `dispatch_run`, `check_run`, `respond_run`, `read_artifact`, `search_memory`, `request_clarification`, `answer`), its run registry, master critic, resume, and cleanup.
+- `master_tasks.go`: task dependency graph, scheduler, concurrency limits, dispatch and approval (`-unattended`), retry/backoff, and artifact and file collection.
+- `master_state.go`: `-master` long-running settings and the durable state in `~/.recon/orchestrations/<id>/` (`state.json`, `progress.md`, `events.log`, `artifacts/`); `/runs`, `/status`.
+- `orchestration.go`: worker side of orchestrated runs. Only requests carrying `orchestration` (sent solely by the orchestrator, never by terminal, plain API or `/broadcast`) get idempotent creation by `requestId`, a configurable segment deadline that pauses as `waiting_continue` instead of `limit_reached`, a configurable context budget, job timeouts matching the deadline, reload after restart (same listen address and home directory), and `GET /api/agent/runs/{id}/files`. Keep new worker behaviour for long tasks behind this field. See [README](README.md#long-running-tasks).
 - `prompts/_agent.txt`: strict agent action protocol embedded at build time.
 - `prompts/*.txt` (no `_` prefix): selectable base prompts embedded at build time. The `_` prefix marks internal protocol prompts (`_agent.txt`, `_master.txt`, `_default.txt`); they are loaded by name and explicitly excluded from the base-prompt menu in `help.go`.
 - `skills/`: maintainer's staging area for skills, e.g. the `ping-report` example in `skills/ping/SKILL.md` and the receive-only SDR skills `adsb-aircraft-report`, `satellite-tle-report` and `drone-remote-id-report` (pair them with the `sdr_airspace_space.txt` base prompt). Not read by recon; copy a skill to `~/.recon/skills/<name>/` to install it.
@@ -177,7 +180,7 @@ Install only trusted skills without secrets: active instructions are sent to Oll
 **Master (orchestrator) mode:**
 
 1. **Strict parsing:** one JSON action from the master's own action set.
-2. **Dispatch approval:** the user approves every dispatch to nodes.
+2. **Dispatch approval:** the user approves every dispatch to nodes, unless the master runs with `-unattended`.
 3. **Node requests:** bearer token, no redirects followed, warning for plain HTTP.
 4. **Node responses:** treated as untrusted data; control characters are stripped and text is truncated before the orchestrator sees it.
 5. **Node-side checks:** each node already ran the agent checks above, including its critic, before returning a candidate.
@@ -188,7 +191,7 @@ Install only trusted skills without secrets: active instructions are sent to Oll
 
 The nominal command allowlist is defined in `comm.go`. Agent commands are validated before execution, but execution is not sandboxed and uses the operating-system permissions of the recon process. Background commands use `bash -c`; run cleanup cancels jobs owned by that run.
 
-Do not claim the allowlist is a security boundary. Use recon only in a trusted environment and only for authorized targets. Instances/runs share no coordination — do not point multiple instances at the same target or attachment path without external coordination. Master mode (`-master`) is the one explicit coordinator: its orchestrator only dispatches subtasks to nodes through their public API, asks the user to approve every dispatch, and does not deduplicate or split work beyond what its model decides.
+Do not claim the allowlist is a security boundary. Use recon only in a trusted environment and only for authorized targets. Instances/runs share no coordination — do not point multiple instances at the same target or attachment path without external coordination. Master mode (`-master`) is the one explicit coordinator: its orchestrator only dispatches subtasks to nodes through their public API, asks the user to approve every dispatch unless started with `-unattended` (the final answer always needs approval), and does not deduplicate or split work beyond what its model decides.
 
 New base prompts (`prompts/*.txt`) inherit `run_command`/`run_command_bg`'s single-physical-line rule from `_agent.txt` — don't restate or override it. Deliver requested files with `write_file`, never shell redirection or heredocs. Be aware of a known model pitfall: a raw newline character in the JSON `command` string is always rejected as a multi-line command, but a shell escape sequence the model wants to survive into the command (e.g. `\n` for `echo -e`, `\t`) must be double-escaped as `\\n` in JSON so it decodes to the two literal characters `\` and `n`; a single `\n` decodes to an actual `0x0A` newline and gets rejected. Small/local models frequently under-escape this and retry the same broken pattern until they exhaust their consecutive-failure budget instead of recovering.
 

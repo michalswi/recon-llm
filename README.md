@@ -361,19 +361,47 @@ A node bound beyond loopback without a token (e.g. `0.0.0.0:8080`) prints a warn
 
 The master uses its own Ollama model (`OLLAMA_URL`, `OLLAMA_MODEL`, ... read from the master's environment, default `localhost:11434`) as the **orchestrator**; each node uses the Ollama configured in its own environment. A running Ollama is required on the master for objectives, but not for `/broadcast`; if it is unreachable, the master says so immediately instead of retrying. `-master` cannot be combined with `-api-address`. Nodes are numbered `n1`, `n2`, ... in the order given.
 
-**Orchestrator (default).** A typed objective is handled by an LLM orchestrator that works through six strict JSON actions: `list_nodes`, `dispatch_run`, `check_run`, `respond_run`, `request_clarification` and `answer`.
+**Orchestrator (default).** A typed objective is handled by an LLM orchestrator that works through strict JSON actions: `list_nodes`, `create_tasks`, `run_tasks`, `dispatch_run`, `check_run`, `respond_run`, `read_artifact`, `search_memory`, `request_clarification` and `answer`.
 
 - **Splitting:** it breaks the objective into self-contained subtasks and dispatches each to a chosen node as a normal API run (`POST /api/agent/runs`). Each node uses its own model, worker, critic, skills, allowlist and limits. A node sees only the goal it is sent, not the objective or other nodes' results.
 - **Waiting:** `check_run` waits for a run to leave `running` without extra model calls and relays the node's commands, warnings and errors live.
 - **Review:** it accepts a node's verified candidate, sends specific feedback (also used to answer a node's clarification), continues a paused run, or cancels it.
 - **Merge:** it returns one answer. An independent master critic checks that every claim is supported by the node results shown and that failed or unreachable runs are reported; you then accept, revise or stop, as in the terminal.
-- **Your approval:** every dispatch is shown and needs your `y`/`n`, or `a` to allow all dispatches for the current objective. Declined dispatches are never sent. The orchestrator may also ask you clarifying questions.
-- **Cleanup:** runs that are not accepted are cancelled when the orchestration ends, on Ctrl+C or SIGTERM, and on errors.
-- **Limits:** at most 16 runs per objective, `RECON_MAX_ITERATIONS` model steps per segment (then continue [c] or stop [s]), and three consecutive invalid model responses end the orchestration.
+- **Your approval:** every dispatch is shown and needs your `y`/`n`, or `a` to allow all dispatches for the current objective (`-unattended` approves them automatically). Declined dispatches are never sent. The orchestrator may also ask you clarifying questions. The final answer always needs you.
+- **Cleanup:** runs that are not accepted are cancelled when the orchestration is accepted or stopped, and on Ctrl+C or SIGTERM. After an error (model outage, closed input) or a crashed master they keep running, so `/resume` can reattach.
+- **Limits:** see [Long-running tasks](#long-running-tasks). `RECON_MAX_ITERATIONS` (or `-max-steps`) model steps per segment (then continue [c] or stop [s]), and three consecutive invalid model responses interrupt the orchestration.
 
 **Broadcast.** `/broadcast GOAL` (or `/b GOAL`) skips the orchestrator and sends the same goal to every node. Candidate approval, clarification and continuation are asked per node, and a summary table plus every accepted answer is printed. It works even if the master's Ollama is unreachable.
 
-Other commands: `/attach`, `/attached` and `/detach` manage attached files (see below), `/nodes` checks reachability and that the token is accepted, `/verbose` toggles full node activity (see below), `/m` shows the orchestrator model, `/h` shows help and `/q` exits. Ctrl+C cancels the active runs on all nodes. An unreachable node or one that rejects a run never stops the others.
+Other commands: `/attach`, `/attached` and `/detach` manage attached files (see below), `/runs`, `/status [ID]` and `/resume [ID]` manage saved orchestrations, `/nodes` checks reachability and that the token is accepted, `/verbose` toggles full node activity (see below), `/m` shows the orchestrator model, `/h` shows help and `/q` exits. Ctrl+C cancels the active runs on all nodes. An unreachable node or one that rejects a run never stops the others.
+
+### Long-running tasks
+
+These apply to orchestrator objectives only. Terminal mode, plain API runs and `/broadcast` behave as before. Workers must run the same version as the master.
+
+```sh
+# workers need an existing folder for -output-dir; recon does not create it
+./recon -master http://127.0.0.1:8081,http://127.0.0.1:8082 \
+  -unattended -output-dir /srv/recon-out -run-timeout 8h
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-unattended` | off | Approve dispatches automatically. You still approve the final answer, answer clarifications and continue the step budget |
+| `-output-dir` | none | Existing absolute folder **on every worker** that dispatched runs may write to with `write_file`. Written files are copied back to the master |
+| `-run-timeout` | `2h` | Time limit of one worker run segment (max `24h`). On expiry the run pauses as a checkpoint and can be continued |
+| `-node-wait` | `5m` | How long an unreachable worker or orchestrator model is retried, with exponential backoff |
+| `-max-runs` | `64` | Runs and tasks per objective |
+| `-parallel` | `8` | Active runs at once |
+| `-per-node` | `2` | Active runs per worker |
+| `-task-retries` | `1` | Retries of a failed task; tasks without a pinned node move to another worker |
+| `-context-tokens` | `4096` | Recent-event context budget of worker runs. Keep it within the model's `OLLAMA_NUM_CTX` |
+| `-max-steps` | `RECON_MAX_ITERATIONS` | Orchestrator steps before asking to continue |
+
+- **Task graph:** `create_tasks` defines tasks with `dependsOn`; `run_tasks` starts the ready ones and returns when a run needs a decision. The accepted results of dependencies, and the files they wrote, are attached to dependent runs. They share the 64 KiB per-run text budget with attached files, with up to half reserved for them. A failed task blocks its dependents. A worker that just failed to answer is avoided for unpinned tasks.
+- **Shared memory:** full results and collected files are kept as artifacts, which the orchestrator reads with `read_artifact` and `search_memory`.
+- **Recovery:** the master saves after every step. `/resume` reattaches to existing runs without dispatching them again; start the master with the same worker URLs. It refuses an orchestration that another running master holds. A restarted worker reloads its orchestrated runs, provided it uses the same listen address and home directory. Its background jobs are lost, and a command that was in progress may be repeated.
+- **Visibility:** `/status` prints the task and run tables. Each orchestration is stored in `~/.recon/orchestrations/<id>/` (`state.json`, `progress.md`, `events.log`, `artifacts/`). It contains attached file text and results, so protect it accordingly; delete old directories yourself.
 
 ### Watching what nodes do
 
@@ -424,7 +452,7 @@ Consequences:
 
 Explicit per-run skills and prompts from the master would need new request fields and are not implemented.
 
-**Security:** the master can make every node execute commands, and the orchestrator's goals are written by a model. Always set `RECON_API_TOKEN` (the same value on all nodes; it is sent as a bearer token) and use `https://` through a trusted reverse proxy or an encrypted tunnel for non-loopback nodes; the master warns about plain HTTP. Redirects are never followed, node output is treated as untrusted data in the orchestrator prompt, and control characters in it are stripped before display. Dispatched runs have no writable roots or explicit skills (nodes may pick skills automatically), and no native attachments: attached files travel only as text in `fileContents`, and nodes must run a version that supports it (older nodes reject the unknown field with `400`). The master does not deduplicate work: do not point several nodes at the same target or attachment path without external coordination. The orchestration transcript is not persisted by the master; each node keeps its own run snapshots. Small models struggle with this protocol, so use a capable model for the orchestrator.
+**Security:** the master can make every node execute commands, and the orchestrator's goals are written by a model. Always set `RECON_API_TOKEN` (the same value on all nodes; it is sent as a bearer token) and use `https://` through a trusted reverse proxy or an encrypted tunnel for non-loopback nodes; the master warns about plain HTTP. Redirects are never followed, node output is treated as untrusted data in the orchestrator prompt, and control characters in it are stripped before display. Dispatched runs have no explicit skills (nodes may pick skills automatically), no writable roots unless you start the master with `-output-dir`, and no native attachments: attached files travel only as text in `fileContents`, and nodes must run a version that supports the master's request fields (older nodes reject unknown fields with `400`). The master does not deduplicate work: do not point several nodes at the same target or attachment path without external coordination. Small models struggle with this protocol, so use a capable model for the orchestrator.
 
 ## Agent Guarantees
 
@@ -459,7 +487,7 @@ Explicit per-run skills and prompts from the master would need new request field
 **Master (orchestrator) mode:**
 
 1. **Strict parsing:** one JSON action from the master's own action set.
-2. **Dispatch approval:** the user approves every dispatch to nodes.
+2. **Dispatch approval:** the user approves every dispatch to nodes, unless the master runs with `-unattended`.
 3. **Node requests:** bearer token, no redirects followed, warning for plain HTTP.
 4. **Node responses:** treated as untrusted data; control characters are stripped and text is truncated before the orchestrator sees it.
 5. **Node-side checks:** each node already ran the agent checks above, including its critic, before returning a candidate.
