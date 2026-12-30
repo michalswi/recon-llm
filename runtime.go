@@ -209,6 +209,7 @@ type agentSession struct {
 	// Persistence measurement only (never serialized — persistedAgentState does
 	// not reference these): see AGENT.md #9, "measure first" before optimizing
 	// the frequent persist() writes.
+	persistMu       sync.Mutex
 	persistCount    int
 	persistBytes    int64
 	persistDuration time.Duration
@@ -222,6 +223,10 @@ type persistedAgentState struct {
 }
 
 func (s *agentSession) persist() error {
+	// One save at a time: they share a temporary file, and a later save must
+	// not be overwritten by an older snapshot.
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
 	started := time.Now()
 	s.mu.Lock()
 	state := persistedAgentState{
@@ -448,7 +453,11 @@ var jobStore = newJobStore()
 // executeBackgroundCommand starts the process synchronously (so its *exec.Cmd.Process
 // is fully initialized before this function returns and before the job is visible to
 // cancel_job/cancelRun) and waits for completion or timeout in a background goroutine.
-func executeBackgroundCommand(sessionID, runID, command string) (BackgroundJob, error) {
+func executeBackgroundCommand(sessionID, runID, command string, timeout ...time.Duration) (BackgroundJob, error) {
+	limit := time.Hour
+	if len(timeout) > 0 {
+		limit = timeout[0]
+	}
 	command = sanitizeCommand(command)
 	if command == "" {
 		return BackgroundJob{}, errors.New("empty command after sanitization")
@@ -482,9 +491,9 @@ func executeBackgroundCommand(sessionID, runID, command string) (BackgroundJob, 
 				}
 			}
 			jobStore.finish(job.ID, status, stdout.String(), errText)
-		case <-time.After(time.Hour):
+		case <-time.After(limit):
 			killProcessGroup(cmd)
-			jobStore.finish(job.ID, "timeout", stdout.String(), "job exceeded maximum duration of 1h")
+			jobStore.finish(job.ID, "timeout", stdout.String(), fmt.Sprintf("job exceeded maximum duration of %s", limit))
 		}
 	}()
 	return job, nil

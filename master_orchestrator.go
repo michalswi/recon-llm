@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"text/tabwriter"
@@ -15,17 +16,14 @@ import (
 )
 
 const (
-	maxMasterRuns          = 16
 	masterObservationLimit = 8 << 10
 	masterHistoryMessages  = 30
 	masterMaxStrikes       = 3
 	masterRegistryResult   = 800
+	masterRegistryResults  = 8
 	masterCriticResult     = 4000
+	masterCriticTotal      = 48 << 10
 )
-
-// masterCheckTimeout bounds one check_run wait. Nodes enforce their own 30-minute
-// segment deadline, so this only guards against a node that never answers.
-var masterCheckTimeout = 35 * time.Minute
 
 // masterRun is one run dispatched by the orchestrator to a node. node holds the
 // connection and the last state received from that node's API.
@@ -36,23 +34,41 @@ type masterRun struct {
 	goal     string
 	accepted bool
 	result   string
+	taskID   string
+	// pending is the create request until the node confirms the run.
+	pending *AgentRequest
+	// interrupted marks a run cancelled because the user interrupted the
+	// orchestration, so resume can start its task again.
+	interrupted  bool
+	failingSince time.Time
+	nextPoll     time.Time
+	backoff      time.Duration
 }
 
 type masterAction struct {
-	Action         string   `json:"action"`
-	Node           string   `json:"node,omitempty"`
-	Goal           string   `json:"goal,omitempty"`
-	ExpectedOutput string   `json:"expectedOutput,omitempty"`
-	Constraints    string   `json:"constraints,omitempty"`
-	Files          []string `json:"files,omitempty"`
-	RunID          string   `json:"runId,omitempty"`
-	Decision       string   `json:"decision,omitempty"`
-	Text           string   `json:"text,omitempty"`
+	Action         string           `json:"action"`
+	Node           string           `json:"node,omitempty"`
+	Goal           string           `json:"goal,omitempty"`
+	ExpectedOutput string           `json:"expectedOutput,omitempty"`
+	Constraints    string           `json:"constraints,omitempty"`
+	Files          []string         `json:"files,omitempty"`
+	Inputs         []string         `json:"inputs,omitempty"`
+	RunID          string           `json:"runId,omitempty"`
+	Decision       string           `json:"decision,omitempty"`
+	Text           string           `json:"text,omitempty"`
+	Tasks          []masterTaskSpec `json:"tasks,omitempty"`
+	Name           string           `json:"name,omitempty"`
+	Offset         int              `json:"offset,omitempty"`
+	Pattern        string           `json:"pattern,omitempty"`
 }
 
 var masterActionFields = map[string]struct{ required, optional []string }{
 	"list_nodes":            {},
-	"dispatch_run":          {required: []string{"node", "goal"}, optional: []string{"expectedOutput", "constraints", "files"}},
+	"create_tasks":          {required: []string{"tasks"}},
+	"run_tasks":             {},
+	"read_artifact":         {required: []string{"name"}, optional: []string{"offset"}},
+	"search_memory":         {required: []string{"pattern"}},
+	"dispatch_run":          {required: []string{"node", "goal"}, optional: []string{"expectedOutput", "constraints", "files", "inputs"}},
 	"check_run":             {required: []string{"runId"}},
 	"respond_run":           {required: []string{"runId", "decision"}, optional: []string{"text"}},
 	"request_clarification": {required: []string{"text"}},
@@ -64,7 +80,8 @@ func (a masterAction) presentFields() map[string]bool {
 	for name, set := range map[string]bool{
 		"node": a.Node != "", "goal": a.Goal != "", "expectedOutput": a.ExpectedOutput != "",
 		"constraints": a.Constraints != "", "files": len(a.Files) > 0, "runId": a.RunID != "",
-		"decision": a.Decision != "", "text": a.Text != "",
+		"decision": a.Decision != "", "text": a.Text != "", "inputs": len(a.Inputs) > 0,
+		"tasks": len(a.Tasks) > 0, "name": a.Name != "", "offset": a.Offset != 0, "pattern": a.Pattern != "",
 	} {
 		if set {
 			present[name] = true
@@ -142,13 +159,26 @@ type masterOrchestrator struct {
 	messages  []ChatMessage
 	autoAllow bool
 	files     []masterAttachment
+
+	id         string
+	status     string
+	createdAt  time.Time
+	opts       masterConfig
+	tasks      []*masterTask
+	down       map[string]time.Time
+	nextRun    int
+	saveWarned bool
 }
 
 func newMasterOrchestrator(ctx context.Context, reader *bufio.Reader, nodes []*masterNode, objective string, out io.Writer) *masterOrchestrator {
 	return &masterOrchestrator{
 		ctx: ctx, reader: reader, out: out, nodes: nodes, objective: objective,
-		files:    append([]masterAttachment(nil), masterAttachments...),
-		messages: []ChatMessage{{Role: "user", Content: "Begin. Decide which subtasks to dispatch to which nodes, or answer directly if no node is needed."}},
+		files:     append([]masterAttachment(nil), masterAttachments...),
+		messages:  []ChatMessage{{Role: "user", Content: "Begin. Decide which subtasks to dispatch to which nodes, or answer directly if no node is needed."}},
+		id:        fmt.Sprintf("orc_%d", time.Now().UnixNano()),
+		status:    orchestrationActive,
+		createdAt: time.Now().UTC(),
+		opts:      masterOptions,
 	}
 }
 
@@ -186,10 +216,22 @@ func (o *masterOrchestrator) registryText() string {
 		return "No runs dispatched yet."
 	}
 	var text strings.Builder
+	accepted := 0
+	for _, run := range o.runs {
+		if run.accepted {
+			accepted++
+		}
+	}
 	for _, run := range o.runs {
 		fmt.Fprintf(&text, "%s | node %s | status %s | accepted: %v | goal: %s\n", run.id, run.alias, run.node.status, run.accepted, truncateMasterText(run.goal, 200))
 		if run.accepted {
-			fmt.Fprintf(&text, "  accepted result: %s\n", truncateMasterText(sanitizeRemoteText(run.result), masterRegistryResult))
+			// Only recent results are inlined, to keep the prompt bounded.
+			if accepted <= masterRegistryResults {
+				fmt.Fprintf(&text, "  accepted result: %s\n", truncateMasterText(sanitizeRemoteText(run.result), masterRegistryResult))
+			} else {
+				fmt.Fprintf(&text, "  accepted result: use read_artifact %s\n", resultArtifact(run.id))
+			}
+			accepted--
 		}
 	}
 	return strings.TrimSpace(text.String())
@@ -204,7 +246,14 @@ func (o *masterOrchestrator) systemPrompt() (string, error) {
 	if len(o.feedback) > 0 {
 		feedback = "- " + strings.Join(o.feedback, "\n- ")
 	}
+	output := "Nodes cannot write files; ask for results as text."
+	if o.opts.OutputDir != "" {
+		output = "Nodes may write files with their write_file action under this existing folder on the node: " + o.opts.OutputDir + ". Written files are collected as artifacts."
+	}
 	return strings.NewReplacer(
+		"{TASKS}", o.tasksText(),
+		"{ARTIFACTS}", o.artifactsText(),
+		"{OUTPUT}", output,
 		"{OBJECTIVE}", o.objective,
 		"{NODES}", o.nodesText(),
 		"{RUNS}", o.registryText(),
@@ -237,6 +286,15 @@ func (o *masterOrchestrator) execute(action masterAction) (string, bool, error) 
 		return o.listNodes(), false, nil
 	case "dispatch_run":
 		return o.dispatch(action)
+	case "create_tasks":
+		return o.createTasks(action.Tasks), false, nil
+	case "run_tasks":
+		observation, err := o.runTasks()
+		return observation, false, err
+	case "read_artifact":
+		return o.readArtifactText(action.Name, action.Offset), false, nil
+	case "search_memory":
+		return o.searchMemory(action.Pattern), false, nil
 	case "check_run":
 		run, ok := o.findRun(action.RunID)
 		if !ok {
@@ -294,56 +352,12 @@ func (o *masterOrchestrator) dispatch(action masterAction) (string, bool, error)
 	if !ok {
 		return fmt.Sprintf("Unknown node %q. Available nodes:\n%s", action.Node, o.nodesText()), false, nil
 	}
-	if len(o.runs) >= maxMasterRuns {
-		return fmt.Sprintf("Run limit reached (%d). Reuse or cancel existing runs instead of dispatching more.", maxMasterRuns), false, nil
+	if message := o.capacityError(alias); message != "" {
+		return message, false, nil
 	}
-	// An omitted "files" means every attached file: the user attached them on
-	// purpose and a node cannot see them otherwise. An explicit empty list opts out.
-	selected := o.files
-	if action.Files != nil {
-		var err error
-		selected, err = findMasterAttachments(o.files, action.Files)
-		if err != nil {
-			return fmt.Sprintf("%s. Attached files:\n%s", err, masterAttachmentsPromptText(o.files)), false, nil
-		}
-	}
-	if !o.autoAllow {
-		fmt.Fprintf(o.out, "%s dispatch to %s (%s):\n%s\n", accent("[Master]"), alias, template.label, action.Goal)
-		if len(selected) > 0 {
-			fmt.Fprintf(o.out, "%s file contents sent with it:\n%s\n", accent("[Master]"), masterAttachmentsSummary(selected))
-		}
-		decision, err := promptLine(o.reader, "Allow this dispatch? yes [y], no [n], or yes to all [a]: ")
-		if err != nil {
-			return "", false, err
-		}
-		switch strings.ToLower(decision) {
-		case "a", "all":
-			o.autoAllow = true
-		case "y", "yes":
-		default:
-			return "The user declined this dispatch. Do not retry the same goal; adjust the plan or answer with what you have.", false, nil
-		}
-	}
-	id := fmt.Sprintf("r%d", len(o.runs)+1)
-	node := &masterNode{base: template.base, label: id + "@" + template.label, token: template.token, client: template.client}
-	var created agentAPIRunResponse
-	contents, truncated := masterFileContents(selected)
-	request := AgentRequest{Goal: action.Goal, ExpectedOutput: action.ExpectedOutput, Constraints: action.Constraints, FileContents: contents}
-	if err := node.call(o.ctx, http.MethodPost, "/api/agent/runs", request, &created); err != nil {
-		return fmt.Sprintf("Dispatch to %s failed: %s. Fix the request or choose another node; do not repeat an identical failing dispatch.", alias, sanitizeRemoteText(err.Error())), false, nil
-	}
-	node.update(created)
-	o.runs = append(o.runs, &masterRun{id: id, alias: alias, node: node, goal: action.Goal})
-	o.say("%s started on %s", id, template.label)
-	o.showDashboard()
-	note := ""
-	if len(selected) > 0 {
-		note = " File contents were sent with it: " + strings.ReplaceAll(masterAttachmentsSummary(selected), "\n", "; ") + "."
-		if truncated {
-			note += " Some content was truncated to fit the 64 KiB limit."
-		}
-	}
-	return fmt.Sprintf("Dispatched %s to %s. Status: %s.%s Use check_run to wait for it.", id, alias, node.status, note), false, nil
+	spec := masterDispatch{goal: action.Goal, expectedOutput: action.ExpectedOutput, constraints: action.Constraints, files: action.Files, inputs: action.Inputs}
+	observation, _, _, err := o.startRun(template, alias, spec)
+	return observation, false, err
 }
 
 func (o *masterOrchestrator) showDashboard() {
@@ -356,16 +370,14 @@ func (o *masterOrchestrator) showDashboard() {
 
 func (o *masterOrchestrator) checkRun(run *masterRun) string {
 	node := run.node
-	deadline := time.Now().Add(masterCheckTimeout)
+	run.reprobe()
+	// Nodes enforce their own segment deadline; this only bounds a silent node.
+	limit := o.opts.RunTimeout + 5*time.Minute
+	deadline := time.Now().Add(limit)
 	for node.status == agentRunning {
-		var updated agentAPIRunResponse
-		if err := node.call(o.ctx, http.MethodGet, node.runPath(""), nil, &updated); err != nil {
-			if o.ctx.Err() != nil {
-				return "Interrupted by the user."
-			}
-			node.fail(err)
-		} else {
-			node.update(updated)
+		o.pollRun(run)
+		if o.ctx.Err() != nil {
+			return "Interrupted by the user."
 		}
 		node.printNewEvents(o.out)
 		o.showDashboard()
@@ -373,7 +385,7 @@ func (o *masterOrchestrator) checkRun(run *masterRun) string {
 			break
 		}
 		if time.Now().After(deadline) {
-			return fmt.Sprintf("Run %s is still running after %s. Check again later or cancel it.", run.id, masterCheckTimeout)
+			return fmt.Sprintf("Run %s is still running after %s. Check again later or cancel it.", run.id, limit)
 		}
 		select {
 		case <-o.ctx.Done():
@@ -411,11 +423,22 @@ func (o *masterOrchestrator) describeRun(run *masterRun) string {
 	case agentWaitingInput:
 		text.WriteString("The node asks for clarification: " + node.lastClarification() + "\nNext: respond_run with decision feedback and the answer, or request_clarification to ask the user.")
 	case agentWaitingContinue:
-		text.WriteString("The node reached its iteration budget. Next: respond_run with continue or cancel.")
+		text.WriteString("The node reached its iteration budget or segment time limit. Next: respond_run with continue or cancel.")
 	case agentFailed, agentCancelled, agentLimitReached:
 		text.WriteString("The run ended without a result. Error: " + node.run.Error)
 	case masterNodeUnreachable:
 		text.WriteString("The node became unreachable: " + node.errText)
+	}
+	if node.status == agentWaitingApproval || node.status == agentCompleted {
+		result := node.run.FinalAnswer
+		if run.accepted {
+			result = run.result
+		}
+		files := o.saveRunResult(run, result)
+		fmt.Fprintf(&text, "\nFull result: read_artifact %s", resultArtifact(run.id))
+		if len(files) > 0 {
+			fmt.Fprintf(&text, "\nCollected files: %s", strings.Join(files, ", "))
+		}
 	}
 	return sanitizeRemoteText(strings.TrimSpace(text.String()))
 }
@@ -457,10 +480,24 @@ func (o *masterOrchestrator) respond(run *masterRun, action masterAction) string
 	o.say("%s: %s", run.id, action.Decision)
 	var updated agentAPIRunResponse
 	if err := node.call(o.ctx, http.MethodPost, node.runPath(suffix), body, &updated); err != nil {
-		return fmt.Sprintf("Request for %s failed: %s", run.id, sanitizeRemoteText(err.Error()))
+		// The node may have applied an approval whose response was lost.
+		if action.Decision != "accept" || node.call(o.ctx, http.MethodGet, node.runPath(""), nil, &updated) != nil || updated.Status != agentCompleted {
+			var status *nodeHTTPError
+			switch {
+			case errors.As(err, &status) && status.code == http.StatusNotFound:
+				node.status, node.run.Error = agentFailed, "the node no longer has this run"
+			case !errors.As(err, &status) || status.code >= 500:
+				// Poll it again, so a node that stays down ends as unreachable.
+				node.status = agentRunning
+				run.failingSince, run.nextPoll, run.backoff = time.Time{}, time.Time{}, 0
+			}
+			return fmt.Sprintf("Request for %s failed: %s. Use check_run or run_tasks to see its state.", run.id, sanitizeRemoteText(err.Error()))
+		}
 	}
 	previous := node.run.FinalAnswer
 	node.update(updated)
+	run.failingSince, run.nextPoll, run.backoff = time.Time{}, time.Time{}, 0
+	o.logEvent("%s: %s %s", run.id, action.Decision, action.Text)
 	o.showDashboard()
 	switch action.Decision {
 	case "accept":
@@ -470,7 +507,12 @@ func (o *masterOrchestrator) respond(run *masterRun, action masterAction) string
 		if run.result == "" {
 			run.result = previous
 		}
-		return fmt.Sprintf("Run %s accepted.", run.id)
+		files := o.saveRunResult(run, run.result)
+		note := ""
+		if len(files) > 0 {
+			note = " Collected files: " + strings.Join(files, ", ") + "."
+		}
+		return fmt.Sprintf("Run %s accepted.%s", run.id, note)
 	case "feedback", "continue":
 		return fmt.Sprintf("Sent to %s. Status: %s. Use check_run to wait for it.", run.id, node.status)
 	}
@@ -479,6 +521,7 @@ func (o *masterOrchestrator) respond(run *masterRun, action masterAction) string
 
 func (o *masterOrchestrator) verify(candidate string) (AgentVerification, error) {
 	var evidence strings.Builder
+	perRun := min(masterCriticResult, max(600, masterCriticTotal/max(1, len(o.runs))))
 	for _, run := range o.runs {
 		fmt.Fprintf(&evidence, "Run %s on node %s: status=%s accepted=%v\nGoal: %s\n", run.id, run.alias, run.node.status, run.accepted, truncateMasterText(run.goal, 500))
 		result := run.result
@@ -486,7 +529,7 @@ func (o *masterOrchestrator) verify(candidate string) (AgentVerification, error)
 			result = run.node.run.FinalAnswer
 		}
 		if result != "" {
-			fmt.Fprintf(&evidence, "Result:\n%s\n", truncateMasterText(sanitizeRemoteText(result), masterCriticResult))
+			fmt.Fprintf(&evidence, "Result:\n%s\n", truncateMasterText(sanitizeRemoteText(result), perRun))
 		}
 		if run.node.run.Error != "" {
 			fmt.Fprintf(&evidence, "Error: %s\n", sanitizeRemoteText(run.node.run.Error))
@@ -495,6 +538,9 @@ func (o *masterOrchestrator) verify(candidate string) (AgentVerification, error)
 	}
 	if evidence.Len() == 0 {
 		evidence.WriteString("No runs were dispatched.")
+	}
+	if len(o.tasks) > 0 {
+		fmt.Fprintf(&evidence, "\nTASK GRAPH:\n%s\n", o.tasksText())
 	}
 	feedback := "None."
 	if len(o.feedback) > 0 {
@@ -540,12 +586,18 @@ func (o *masterOrchestrator) finalAnswer(candidate string) (string, bool, error)
 	fmt.Fprintln(o.out, separatorLine())
 	fmt.Fprintln(o.out, assistantLabel(), accent("[Master] candidate:"))
 	fmt.Fprintln(o.out, candidate)
+	// Kept even if the input is closed, so an unattended result is not lost.
+	if err := o.writeArtifact("answer.md", candidate); err != nil {
+		fmt.Fprintln(o.out, warn("Cannot store the candidate:"), err)
+	}
 	decision, err := promptLine(o.reader, "Accept [a], revise [r], or stop [s]: ")
 	if err != nil {
 		return "", false, err
 	}
 	switch strings.ToLower(decision) {
 	case "a", "accept":
+		o.status = orchestrationDone
+		o.logEvent("final answer accepted")
 		fmt.Fprintln(o.out, success("Orchestrator result accepted."))
 		return "", true, nil
 	case "r", "revise":
@@ -559,6 +611,7 @@ func (o *masterOrchestrator) finalAnswer(candidate string) (string, bool, error)
 		o.feedback = append(o.feedback, text)
 		return "The user requested a revision: " + text, false, nil
 	case "s", "stop":
+		o.status = orchestrationStopped
 		fmt.Fprintln(o.out, warn("Orchestrator stopped by user."))
 		return "", true, nil
 	}
@@ -572,7 +625,7 @@ func (o *masterOrchestrator) cleanup() {
 	defer cancel()
 	var wg sync.WaitGroup
 	for _, run := range o.runs {
-		if run.node.finished() || run.node.run.ID == "" {
+		if (run.node.finished() && run.node.status != masterNodeUnreachable) || run.node.run.ID == "" {
 			continue
 		}
 		wg.Add(1)
@@ -581,6 +634,7 @@ func (o *masterOrchestrator) cleanup() {
 			var updated agentAPIRunResponse
 			if err := run.node.call(ctx, http.MethodPost, run.node.runPath("/cancel"), nil, &updated); err == nil {
 				run.node.update(updated)
+				run.interrupted = o.ctx.Err() != nil
 				fmt.Fprintln(o.out, warn("["+run.node.label+"] run cancelled."))
 			}
 		}(run)
@@ -606,18 +660,145 @@ func (o *masterOrchestrator) printRuns() {
 // returns a merged answer that is verified by a critic and approved by the user.
 func orchestrateMaster(ctx context.Context, reader *bufio.Reader, nodes []*masterNode, objective string, out io.Writer) error {
 	o := newMasterOrchestrator(ctx, reader, nodes, objective, out)
-	defer func() {
+	if err := lockOrchestration(o.id); err != nil {
+		// Without a saved state there is nothing to protect.
+		fmt.Fprintln(out, warn("Cannot lock the orchestration:"), err)
+	}
+	defer unlockOrchestration(o.id)
+	o.say("orchestration %s (/status shows progress)", o.id)
+	o.logEvent("started: %s", objective)
+	o.save()
+	return o.run()
+}
+
+// findResumableOrchestration returns the named orchestration, or else the most
+// recent one that did not finish.
+func findResumableOrchestration(args []string) (*orchestrationState, error) {
+	if len(args) > 0 {
+		state, err := loadOrchestration(args[0])
+		if err == nil && (state.Status == orchestrationDone || state.Status == orchestrationStopped) {
+			err = fmt.Errorf("orchestration %s is already %s", state.ID, state.Status)
+		}
+		return state, err
+	}
+	for _, state := range listOrchestrations() {
+		// "active" with no live owner means the master died before it could say otherwise.
+		if (state.Status == orchestrationInterrupted || state.Status == orchestrationActive) && orchestrationOwner(state.ID) == 0 {
+			return state, nil
+		}
+	}
+	return nil, errors.New("no interrupted orchestration to resume")
+}
+
+// resumeMasterOrchestration reattaches to the runs of a saved orchestration and
+// continues it. Its nodes must be in the -master list; their order may differ.
+func resumeMasterOrchestration(ctx context.Context, reader *bufio.Reader, nodes []*masterNode, state *orchestrationState, out io.Writer) error {
+	if err := lockOrchestration(state.ID); err != nil {
+		return err
+	}
+	defer unlockOrchestration(state.ID)
+	o := newMasterOrchestrator(ctx, reader, nodes, state.Objective, out)
+	o.id, o.createdAt, o.autoAllow, o.nextRun = state.ID, state.CreatedAt, state.AutoAllow, state.NextRun
+	o.feedback, o.messages, o.files, o.tasks = state.Feedback, state.Messages, state.Files, state.Tasks
+	// The workers' folder the user approved for this orchestration still applies.
+	o.opts.OutputDir = state.OutputDir
+
+	for _, saved := range state.Runs {
+		index := slices.IndexFunc(nodes, func(node *masterNode) bool { return node.base == saved.Node })
+		if index < 0 {
+			return fmt.Errorf("run %s belongs to %s, which is not in the -master list", saved.ID, saved.Node)
+		}
+		template := nodes[index]
+		node := &masterNode{base: template.base, label: saved.ID + "@" + template.label, token: template.token, client: template.client, status: saved.Status}
+		node.run = agentAPIRunResponse{ID: saved.RemoteID, Status: saved.Status, Error: saved.Error}
+		o.runs = append(o.runs, &masterRun{
+			id: saved.ID, alias: masterAlias(index), node: node, goal: saved.Goal, taskID: saved.TaskID,
+			accepted: saved.Accepted, result: saved.Result, interrupted: saved.Interrupted, pending: saved.Pending,
+		})
+	}
+	// Aliases follow the current node order.
+	for _, task := range o.tasks {
+		if task.NodeBase == "" {
+			continue
+		}
+		index := slices.IndexFunc(nodes, func(node *masterNode) bool { return node.base == task.NodeBase })
+		if index < 0 {
+			return fmt.Errorf("task %s is pinned to %s, which is not in the -master list", task.ID, task.NodeBase)
+		}
+		task.Node = masterAlias(index)
+	}
+	o.say("resuming orchestration %s: %s", o.id, truncateMasterCell(dashboardText(o.objective), 200))
+	o.logEvent("resumed")
+	for _, run := range o.runs {
+		switch {
+		case run.pending != nil:
+			if err := o.createRun(run); err != nil {
+				run.pending = nil
+				run.node.status, run.node.run.Error = masterNodeRejected, err.Error()
+			}
+		case run.accepted || run.node.run.ID == "" || (run.node.finished() && run.node.status != masterNodeUnreachable):
+		default:
+			run.node.status = agentRunning
+			o.pollRun(run)
+			// The master stopped after the node accepted but before saving it.
+			if run.node.status == agentCompleted {
+				run.accepted, run.result = true, run.node.run.FinalAnswer
+				o.saveRunResult(run, run.result)
+			}
+		}
+	}
+	o.status = orchestrationActive
+	o.add("user", "Observation:\nThe orchestration was interrupted and has been resumed. Check the RUN REGISTRY and TASK GRAPH before dispatching anything again.")
+	o.save()
+	return o.run()
+}
+
+// modelBackoff waits before retrying an unavailable orchestrator model.
+func (o *masterOrchestrator) modelBackoff(delay time.Duration) {
+	fmt.Fprintln(o.out, info("Retrying the orchestrator model in "+delay.String()+"."))
+	select {
+	case <-o.ctx.Done():
+	case <-time.After(delay):
+	}
+}
+
+// finish closes the orchestration. Runs are cancelled unless it was stopped by
+// an error, in which case they keep working and /resume reattaches to them.
+func (o *masterOrchestrator) finish() {
+	if o.status == orchestrationActive {
+		o.status = orchestrationInterrupted
+	}
+	if o.status != orchestrationInterrupted || o.ctx.Err() != nil {
 		o.cleanup()
-		o.printRuns()
-	}()
+	} else if o.activeRuns("") > 0 {
+		o.say("runs stay active on the nodes until they are resumed or reach their limits")
+	}
+	o.refreshTasks()
+	o.printRuns()
+	o.logEvent("ended: %s", o.status)
+	o.save()
+	if o.status == orchestrationInterrupted {
+		o.say("continue later with /resume %s", o.id)
+	}
+}
+
+func (o *masterOrchestrator) run() error {
+	defer o.finish()
+	ctx, out := o.ctx, o.out
+	maxSteps := o.opts.MaxSteps
+	if maxSteps == 0 {
+		maxSteps = agentIterationLimit
+	}
 	strikes, segment := 0, 0
+	var outage time.Time
+	delay := masterRetryBaseBackoff
 	for {
 		if ctx.Err() != nil {
 			fmt.Fprintln(out, warn("Master stopped."))
 			return nil
 		}
-		if segment >= agentIterationLimit {
-			decision, err := promptLine(reader, "Iteration budget reached. Continue [c] or stop [s]: ")
+		if segment >= maxSteps {
+			decision, err := promptLine(o.reader, "Iteration budget reached. Continue [c] or stop [s]: ")
 			if err != nil {
 				return err
 			}
@@ -625,6 +806,7 @@ func orchestrateMaster(ctx context.Context, reader *bufio.Reader, nodes []*maste
 			case "c", "continue":
 				segment = 0
 			case "s", "stop":
+				o.status = orchestrationStopped
 				return nil
 			default:
 				fmt.Fprintln(out, warn("Choose c or s."))
@@ -633,6 +815,7 @@ func orchestrateMaster(ctx context.Context, reader *bufio.Reader, nodes []*maste
 		}
 		segment++
 
+		o.refreshTasks()
 		system, err := o.systemPrompt()
 		if err != nil {
 			return err
@@ -642,13 +825,27 @@ func orchestrateMaster(ctx context.Context, reader *bufio.Reader, nodes []*maste
 			if ctx.Err() != nil {
 				continue
 			}
-			strikes++
 			fmt.Fprintln(out, warn("Orchestrator model request failed:"), err)
+			// An outage is waited out for NodeWait; other failures are strikes.
+			if isRetryableOllamaTransportError(err) {
+				if outage.IsZero() {
+					outage = time.Now()
+				}
+				if time.Since(outage) >= o.opts.NodeWait {
+					return fmt.Errorf("orchestrator model unavailable for %s: %w", o.opts.NodeWait, err)
+				}
+				segment--
+				o.modelBackoff(delay)
+				delay = min(2*delay, masterRetryMaxBackoff)
+				continue
+			}
+			strikes++
 			if strikes >= masterMaxStrikes {
 				return fmt.Errorf("orchestrator model failed %d times in a row: %w", strikes, err)
 			}
 			continue
 		}
+		outage, delay = time.Time{}, masterRetryBaseBackoff
 		raw := strings.TrimSpace(response.Message.Content)
 		action, err := parseMasterAction(raw)
 		if err != nil {
@@ -671,5 +868,6 @@ func orchestrateMaster(ctx context.Context, reader *bufio.Reader, nodes []*maste
 			return nil
 		}
 		o.add("user", "Observation:\n"+truncateMasterText(observation, masterObservationLimit))
+		o.save()
 	}
 }

@@ -80,8 +80,12 @@ func loadMasterAttachment(path string, fromDir bool) (masterAttachment, error) {
 // is bounded by maxAgentAttachmentText, the same budget recon uses locally, and
 // the node enforces it again. The second result reports whether anything was cut.
 func masterFileContents(files []masterAttachment) ([]AgentFileContent, bool) {
+	return masterFileContentsWithin(files, maxAgentAttachmentText)
+}
+
+func masterFileContentsWithin(files []masterAttachment, budget int) ([]AgentFileContent, bool) {
 	contents := make([]AgentFileContent, 0, len(files))
-	remaining := maxAgentAttachmentText
+	remaining := budget
 	anyTruncated := false
 	for _, file := range files {
 		excerpt, cut := attachmentTextExcerpt(file.Text, file.inlineLimit(), remaining)

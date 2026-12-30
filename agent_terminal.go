@@ -33,7 +33,9 @@ type AgentRequest struct {
 	Skills             []string `json:"skills,omitempty"`
 	// FileContents carries file text read by the caller (e.g. a master instance),
 	// for files this process cannot access. See agent_filecontent.go.
-	FileContents       []AgentFileContent `json:"fileContents,omitempty"`
+	FileContents []AgentFileContent `json:"fileContents,omitempty"`
+	// Orchestration is sent only by the master's orchestrator.
+	Orchestration      *AgentOrchestration `json:"orchestration,omitempty"`
 	attachedSkillsOnly bool
 	skillsDisabled     bool
 }
@@ -66,6 +68,17 @@ func main() {
 	checkOllamaModelsFlag := flag.Bool("check-ollama-models", false, "show models available in Ollama (/api/tags), then exit")
 	apiAddressFlag := flag.String("api-address", agentAPIAddress, "run the agent HTTP API at this address")
 	masterFlag := flag.String("master", "", "run as master: comma-separated recon API URLs to orchestrate (e.g. http://a:8080,http://b:8080)")
+	long := defaultMasterConfig()
+	flag.BoolVar(&long.Unattended, "unattended", false, "with -master: approve dispatches automatically (the final answer still needs you)")
+	flag.StringVar(&long.OutputDir, "output-dir", "", "with -master: existing absolute folder on every worker that dispatched runs may write to; files are collected")
+	flag.DurationVar(&long.RunTimeout, "run-timeout", long.RunTimeout, "with -master: time limit of one worker run segment (max 24h)")
+	flag.DurationVar(&long.NodeWait, "node-wait", long.NodeWait, "with -master: how long to retry an unreachable worker or orchestrator model")
+	flag.IntVar(&long.MaxRuns, "max-runs", long.MaxRuns, "with -master: maximum runs and tasks per objective")
+	flag.IntVar(&long.Parallel, "parallel", long.Parallel, "with -master: maximum active runs at once")
+	flag.IntVar(&long.PerNode, "per-node", long.PerNode, "with -master: maximum active runs per worker")
+	flag.IntVar(&long.TaskRetries, "task-retries", long.TaskRetries, "with -master: retries of a failed task")
+	flag.IntVar(&long.ContextTokens, "context-tokens", 0, "with -master: recent-event context budget of worker runs (0 = 4096)")
+	flag.IntVar(&long.MaxSteps, "max-steps", 0, "with -master: orchestrator steps before asking to continue (0 = RECON_MAX_ITERATIONS)")
 	configFlag := flag.String("config", "", "load node settings (name, description, config: api_address, ollama_url, model, prompt) from a YAML file; flags and environment variables take precedence")
 	versionFlag := flag.Bool("version", false, "print the version, then exit")
 	flag.Usage = func() {
@@ -113,11 +126,30 @@ func main() {
 		os.Exit(2)
 	}
 
+	if strings.TrimSpace(*masterFlag) == "" {
+		masterOnly := map[string]bool{"unattended": true, "output-dir": true, "run-timeout": true, "node-wait": true, "max-runs": true, "parallel": true, "per-node": true, "task-retries": true, "context-tokens": true, "max-steps": true}
+		var misused []string
+		flag.Visit(func(f *flag.Flag) {
+			if masterOnly[f.Name] {
+				misused = append(misused, "-"+f.Name)
+			}
+		})
+		if len(misused) > 0 {
+			fmt.Println(warn(strings.Join(misused, ", ") + " can only be used with -master."))
+			os.Exit(2)
+		}
+	}
+
 	if strings.TrimSpace(*masterFlag) != "" {
 		if strings.TrimSpace(*apiAddressFlag) != "" {
 			fmt.Println(warn("-master cannot be combined with -api-address (or RECON_API_ADDRESS)."))
 			os.Exit(2)
 		}
+		if err := long.validate(); err != nil {
+			fmt.Println(warn("Config failed:"), err)
+			os.Exit(2)
+		}
+		masterOptions = long
 		if err := runMaster(*masterFlag); err != nil {
 			fmt.Println(warn("Master failed:"), err)
 			os.Exit(1)
@@ -525,6 +557,9 @@ func newTerminalAgentSession(request AgentRequest) (*agentSession, error) {
 	if len(attachmentPaths) > maxAgentAttachments {
 		return nil, fmt.Errorf("more than %d attachment paths provided", maxAgentAttachments)
 	}
+	if err := validateAgentOrchestration(request.Orchestration); err != nil {
+		return nil, err
+	}
 	writableRoots, err := resolveAgentWritableRoots(request.WritableRoots)
 	if err != nil {
 		return nil, err
@@ -628,6 +663,7 @@ func newTerminalAgentSession(request AgentRequest) (*agentSession, error) {
 	}
 	run := newAgentRun(sessionID, goalDescription, systemPrompt, systemPromptName)
 	run.WritableRoots = writableRoots
+	run.Orchestration = request.Orchestration
 	run.AvailableSkills = agentSkillMetadata(skills)
 	run.AttachmentNote = strings.TrimSpace(attachmentNote.String())
 	run.GoalSpec = normalizeAgentGoalSpec(AgentGoalSpec{

@@ -21,6 +21,11 @@ const maxAgentAPIRequestSize = 1 << 20
 type agentAPI struct {
 	mu   sync.RWMutex
 	runs map[string]*apiAgentRun
+	// createMu serializes orchestrated creation so a retried request cannot
+	// start a second run.
+	createMu sync.Mutex
+	// owner is the listen address recorded on orchestrated runs.
+	owner string
 }
 
 type apiAgentRun struct {
@@ -143,7 +148,9 @@ func isLoopbackAddress(address string) bool {
 }
 
 func runAgentAPIServer(address string) error {
-	handler := newAgentAPI().handler()
+	api := newAgentAPI()
+	api.owner = address
+	handler := api.handler()
 	if agentAPIToken != "" {
 		handler = requireAPIToken(agentAPIToken, handler)
 	} else if !isLoopbackAddress(address) {
@@ -155,11 +162,19 @@ func runAgentAPIServer(address string) error {
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       time.Minute,
 	}
+	// Listen before restoring, so a second process on a busy port resumes nothing.
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return err
+	}
+	if restored := api.restoreOrchestratedRuns(address); restored > 0 {
+		fmt.Println(info(fmt.Sprintf("Restored %d orchestrated run(s) after restart.", restored)))
+	}
 	fmt.Printf("recon %s - Agent API listening on http://%s\n", version, address)
 	if agentAPIToken != "" {
 		fmt.Println(info("Bearer token authentication is enabled (RECON_API_TOKEN)."))
 	}
-	return server.ListenAndServe()
+	return server.Serve(listener)
 }
 
 func (api *agentAPI) handleHealth(response http.ResponseWriter, request *http.Request) {
@@ -185,6 +200,15 @@ func (api *agentAPI) handleRuns(response http.ResponseWriter, request *http.Requ
 	if err := decodeAgentAPIJSON(response, request, &agentRequest); err != nil {
 		writeAgentAPIError(response, http.StatusBadRequest, err.Error())
 		return
+	}
+	if o := agentRequest.Orchestration; o != nil {
+		api.createMu.Lock()
+		defer api.createMu.Unlock()
+		if existing := api.findOrchestrationRequest(o.RequestID); existing != nil {
+			writeAgentAPIJSON(response, http.StatusAccepted, newAgentAPIRunResponse(existing.session.agentSnapshot()))
+			return
+		}
+		o.Owner = api.owner
 	}
 	session, err := newTerminalAgentSession(agentRequest)
 	if err != nil {
@@ -232,6 +256,13 @@ func (api *agentAPI) handleRun(response http.ResponseWriter, request *http.Reque
 	switch {
 	case request.Method == http.MethodGet && action == "":
 		writeAgentAPIJSON(response, http.StatusOK, newAgentAPIRunResponse(entry.session.agentSnapshot()))
+	case request.Method == http.MethodGet && action == "files":
+		run := entry.session.agentSnapshot()
+		if run.Orchestration == nil {
+			writeAgentAPIError(response, http.StatusNotFound, "not found")
+			return
+		}
+		writeAgentAPIJSON(response, http.StatusOK, agentRunFiles(run))
 	case request.Method == http.MethodPost && action == "feedback":
 		api.handleFeedback(response, request, entry)
 	case request.Method == http.MethodPost && action == "approve":
@@ -264,6 +295,7 @@ func (api *agentAPI) handleFeedback(response http.ResponseWriter, request *http.
 		return
 	}
 	resumeAgent(entry.session, feedbackRequest.Feedback)
+	persistOrchestratedResume(entry.session)
 	entry.mu.Unlock()
 	entry.start()
 	writeAgentAPIJSON(response, http.StatusAccepted, newAgentAPIRunResponse(entry.session.agentSnapshot()))
@@ -277,6 +309,7 @@ func (api *agentAPI) handleContinue(response http.ResponseWriter, entry *apiAgen
 		return
 	}
 	resumeAgent(entry.session, "")
+	persistOrchestratedResume(entry.session)
 	entry.mu.Unlock()
 	entry.start()
 	writeAgentAPIJSON(response, http.StatusAccepted, newAgentAPIRunResponse(entry.session.agentSnapshot()))
@@ -326,7 +359,7 @@ func (entry *apiAgentRun) start() {
 		entry.mu.Unlock()
 		return
 	}
-	ctx, cancel := agentRunContext(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), run.segmentTimeout())
 	entry.session.mu.Lock()
 	entry.session.agentCancel = cancel
 	entry.session.mu.Unlock()
@@ -340,11 +373,7 @@ func (entry *apiAgentRun) start() {
 		current := entry.session.agentSnapshot()
 		restart := current != nil && current.Status == agentRunning && ctx.Err() == nil
 		if current != nil && current.Status == agentRunning && ctx.Err() != nil {
-			status := agentCancelled
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				status = agentLimitReached
-			}
-			finishAgent(entry.session, status, "", ctx.Err().Error())
+			stopAgentOnContext(entry.session, ctx.Err())
 		}
 		entry.mu.Unlock()
 		cancel()
@@ -352,6 +381,16 @@ func (entry *apiAgentRun) start() {
 			entry.start()
 		}
 	}()
+}
+
+// persistOrchestratedResume saves a resume decision immediately, so it survives a
+// node restart that happens before the next action.
+func persistOrchestratedResume(sess *agentSession) {
+	if run := sess.agentSnapshot(); run.Orchestration != nil {
+		if err := sess.persist(); err != nil {
+			logAgentError(sess.ID, err)
+		}
+	}
 }
 
 func newAgentAPIRunResponse(run *AgentRun) agentAPIRunResponse {

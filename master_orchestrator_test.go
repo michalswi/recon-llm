@@ -49,6 +49,8 @@ func (f *fakeOllama) ServeHTTP(response http.ResponseWriter, request *http.Reque
 
 func useFakeOllama(t *testing.T, fake *fakeOllama) {
 	t.Helper()
+	// Orchestrations are saved under the home directory.
+	t.Setenv("HOME", t.TempDir())
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
 	previousURL, previousRetry := ollamaURL, ollamaRetryBaseBackoff
