@@ -12,7 +12,7 @@
 | `-version` | Print the version, then exit |
 | `-help` | List all flags |
 
-Workers are started the same way, with `-api-address` (or `-config` containing `api_address`).
+Workers are started the same way, with `-api-address` (or `-config` containing `api_address`). **Workers have no orchestrator flags:** the flags below are set on the master only.
 
 ## Orchestrator mode (master)
 
